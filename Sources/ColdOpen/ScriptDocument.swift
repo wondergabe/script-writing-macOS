@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 enum FileKind {
     static let fountain = "com.quote-unquote.fountain"
     static let fdx = "com.finaldraft.fdx"
+    static let fdxt = "com.finaldraft.fdxt"
+    static let pdf = "com.adobe.pdf"
 }
 
 /// Opens other formats as new, untitled scripts, so saving never overwrites the original with less.
@@ -26,20 +28,36 @@ final class ScriptDocumentController: NSDocumentController {
     }
 
     override func makeDocument(withContentsOf url: URL, ofType typeName: String) throws -> NSDocument {
-        let ext = url.pathExtension.lowercased()
-        if ext == "fountain" || ext == "spmd" { return try super.makeDocument(withContentsOf: url, ofType: FileKind.fountain) }
+        if ScriptImport.isNative(url) { return try super.makeDocument(withContentsOf: url, ofType: FileKind.fountain) }
+        return document(try ScriptImport.read(url), from: url)
+    }
 
+    private func document(_ imported: ScriptImport.Imported, from url: URL) -> ScriptDocument {
         let document = ScriptDocument()
-        let name = url.deletingPathExtension().lastPathComponent
-        let data = try Data(contentsOf: url)
-        if ext == "fdx" {
-            let result = try FinalDraft.read(data)
-            document.adopt(result.script, named: name)
-            document.importNotice = result.notImported
-        } else {
-            document.adopt(Fountain.parse(try ScriptDocument.decode(data)), named: name)
-        }
+        document.adopt(imported.script, named: url.deletingPathExtension().lastPathComponent)
+        document.importNotice = imported.notice
         return document
+    }
+
+    override func openDocument(withContentsOf url: URL, display: Bool, completionHandler: @escaping (NSDocument?, Bool, Error?) -> Void) {
+        guard !ScriptImport.isNative(url) else {
+            super.openDocument(withContentsOf: url, display: display, completionHandler: completionHandler)
+            return
+        }
+        ScriptImport.run(url) { [self] result in
+            switch result {
+            case .failure(let error): completionHandler(nil, false, error)
+            case .success(let imported):
+                let new = document(imported, from: url)
+                addDocument(new)
+                if display {
+                    new.makeWindowControllers()
+                    new.showWindows()
+                }
+                noteNewRecentDocumentURL(url)
+                completionHandler(new, false, nil)
+            }
+        }
     }
 }
 
@@ -48,14 +66,14 @@ final class ScriptDocument: NSDocument {
     private(set) var titlePage = TitlePage()
     private var loaded: [Element] = []
     private var importedName: String?
-    var importNotice: [String] = []
+    var importNotice: ScriptImport.Notice?
     private weak var windowController: ScriptWindowController?
 
     var elements: [Element] { windowController?.editor.text.currentElements() ?? loaded }
     var script: Script { Script(titlePage: titlePage, elements: elements) }
 
     override class var autosavesInPlace: Bool { true }
-    override class var readableTypes: [String] { [FileKind.fountain, FileKind.fdx, UTType.plainText.identifier] }
+    override class var readableTypes: [String] { [FileKind.fountain, FileKind.fdx, FileKind.fdxt, FileKind.pdf, UTType.plainText.identifier] }
     override class var writableTypes: [String] { [FileKind.fountain] }
     override class func isNativeType(_ type: String) -> Bool { type == FileKind.fountain }
     override func fileNameExtension(forType typeName: String, saveOperation: NSDocument.SaveOperationType) -> String? { "fountain" }
@@ -83,14 +101,13 @@ final class ScriptDocument: NSDocument {
         addWindowController(controller)
         windowController = controller
         loaded = []
-        if !importNotice.isEmpty {
-            let notice = importNotice
-            importNotice = []
+        if let notice = importNotice {
+            importNotice = nil
             DispatchQueue.main.async { [weak controller] in
                 guard let window = controller?.window else { return }
                 let alert = NSAlert()
-                alert.messageText = "Opened as a new script"
-                alert.informativeText = "Your Final Draft file has not been changed. \(AppInfo.name) can’t show everything in it, so these were left out: \(notice.formatted(.list(type: .and)))."
+                alert.messageText = notice.title
+                alert.informativeText = notice.text
                 alert.beginSheetModal(for: window)
             }
         }

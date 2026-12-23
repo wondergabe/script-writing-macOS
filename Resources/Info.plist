@@ -40,7 +40,14 @@
 			<key>CFBundleTypeName</key><string>Final Draft Script</string>
 			<key>CFBundleTypeRole</key><string>Viewer</string>
 			<key>LSHandlerRank</key><string>Alternate</string>
-			<key>LSItemContentTypes</key><array><string>com.finaldraft.fdx</string></array>
+			<key>LSItemContentTypes</key><array><string>com.finaldraft.fdx</string><string>com.finaldraft.fdxt</string></array>
+			<key>NSDocumentClass</key><string>ScriptDocument</string>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>PDF Screenplay</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>None</string>
+			<key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array>
 			<key>NSDocumentClass</key><string>ScriptDocument</string>
 		</dict>
 		<dict>
@@ -66,6 +73,13 @@
 			<key>UTTypeConformsTo</key><array><string>public.xml</string></array>
 			<key>UTTypeTagSpecification</key>
 			<dict><key>public.filename-extension</key><array><string>fdx</string></array></dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key><string>com.finaldraft.fdxt</string>
+			<key>UTTypeDescription</key><string>Final Draft Template</string>
+			<key>UTTypeConformsTo</key><array><string>public.xml</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict><key>public.filename-extension</key><array><string>fdxt</string></array></dict>
 		</dict>
 	</array>
 </dict>

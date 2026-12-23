@@ -20,8 +20,12 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         .overlay {
             if model.items.allSatisfy({ $0.title.isEmpty }) {
-                Text("Scenes appear here as you write them. Start with INT. or EXT.")
-                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(24)
+                VStack(spacing: 14) {
+                    Text("Scenes appear here as you write them. Start with INT. or EXT.").foregroundStyle(.secondary)
+                    Text("Already have a script?").foregroundStyle(.secondary).padding(.top, 10)
+                    Button("Import PDF or Final Draft…") { ScriptImport.chooseFiles() }
+                }
+                .font(.callout).multilineTextAlignment(.center).padding(16)
             }
         }
     }

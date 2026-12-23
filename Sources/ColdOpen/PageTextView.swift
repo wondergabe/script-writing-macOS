@@ -899,7 +899,31 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     // MARK: Copy and paste
 
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
-    override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [.string] }
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [.string, .fileURL] }
+
+    // A script dropped on the page opens beside this one; it isn't inserted.
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard ScriptImport.hasFiles(sender) else { return super.draggingEntered(sender) }
+        return ScriptImport.files(sender).isEmpty ? [] : .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard ScriptImport.hasFiles(sender) else { return super.draggingUpdated(sender) }
+        return ScriptImport.files(sender).isEmpty ? [] : .copy
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        ScriptImport.hasFiles(sender) || super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        ScriptImport.hasFiles(sender) ? ScriptImport.drop(sender) : super.performDragOperation(sender)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        if let sender, ScriptImport.hasFiles(sender) { return }
+        super.concludeDragOperation(sender)
+    }
 
     private struct Clipping: Codable {
         var elements: [Element]

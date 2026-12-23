@@ -3,7 +3,7 @@ import Combine
 import ScriptCore
 import SwiftUI
 
-final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation {
+final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSDraggingDestination {
     let editor = EditorViewController()
     private let content = NSViewController()
     private var cards: NSView!
@@ -21,6 +21,7 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
         window.delegate = self
         window.minSize = NSSize(width: 760, height: 480)
         window.tabbingMode = .automatic
+        window.registerForDraggedTypes([.fileURL])
         window.toolbarStyle = .unified
 
         buildContent()
@@ -94,6 +95,11 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { script?.undoManager }
     func windowDidResignKey(_ notification: Notification) { editor.text.hidePopup() }
+
+    // MARK: Dropping files anywhere in the window
+
+    func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { ScriptImport.files(sender).isEmpty ? [] : .copy }
+    func performDragOperation(_ sender: NSDraggingInfo) -> Bool { ScriptImport.drop(sender) }
 
     // MARK: Toolbar
 

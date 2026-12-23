@@ -56,6 +56,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private var suggestions: Bool { UserDefaults.standard.object(forKey: "suggestions") as? Bool ?? true }
 
+    @objc func importScript(_ sender: Any?) { ScriptImport.chooseFiles() }
+
     @objc func openSample(_ sender: Any?) {
         guard let url = Bundle.main.url(forResource: "Sample", withExtension: "fountain"),
               let text = try? String(contentsOf: url, encoding: .utf8) else { NSSound.beep(); return }
@@ -118,7 +120,8 @@ enum MainMenu {
         recent.submenu?.perform(NSSelectorFromString("_setMenuName:"), with: "NSRecentDocumentsMenu")
         let file = menu("File", [
             item("New", #selector(NSDocumentController.newDocument(_:)), "n"),
-            item("Open…", #selector(NSDocumentController.openDocument(_:)), "o"), recent, line(),
+            item("Open…", #selector(NSDocumentController.openDocument(_:)), "o"), recent,
+            item("Import PDF or Final Draft…", #selector(AppDelegate.importScript(_:)), "o", [.command, .shift]), line(),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
             item("Save…", #selector(NSDocument.save(_:)), "s"),
             item("Duplicate", #selector(NSDocument.duplicate(_:)), "s", [.command, .shift]),

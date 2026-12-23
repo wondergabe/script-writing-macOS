@@ -23,8 +23,8 @@ public enum FinalDraft {
 
     public static func read(_ data: Data) throws -> Imported {
         // Leading line breaks and spaces in dialogue are significant, so keep whitespace.
-        let xml = try XMLDocument(data: data, options: [.nodePreserveWhitespace, .nodeLoadExternalEntitiesNever])
-        guard let root = xml.rootElement(), root.name == "FinalDraft",
+        guard let xml = try? XMLDocument(data: data, options: [.nodePreserveWhitespace, .nodeLoadExternalEntitiesNever]),
+              let root = xml.rootElement(), root.name == "FinalDraft",
               let content = root.elements(forName: "Content").first else { throw ImportError.notFDX }
 
         var elements: [Element] = []

@@ -8,7 +8,10 @@ A native screenwriting app for the Mac, written in Swift. "Cold Open" is a worki
 - Moves between elements with Return and Tab, and suggests names, places and times you've already used.
 - Shows scenes in a sidebar and as index cards. Drag to reorder them.
 - Saves [Fountain](https://fountain.io) files, which are plain text that other screenwriting apps can open.
-- Opens Final Draft `.fdx` files as new scripts, leaving the original alone. Exports PDF and `.fdx`.
+- Imports PDFs and Final Draft `.fdx` files as new, editable scripts, leaving the original alone: File > Import, or drop the file on a window.
+  Scenes, names, dialogue, scene numbers and the title page are worked out from where the words sit on the page. Scanned PDFs are read with
+  on-device text recognition.
+- Exports PDF and `.fdx`.
 - Title page, script report, scene numbers, dual dialogue, notes, US Letter and A4, dark mode.
 
 - Prompts on every line: a label and hint for what goes there, likely speakers, places and times, and a "what next" menu when you press Return on an empty line.
@@ -43,6 +46,7 @@ scripts/test.sh
 - The person sharing has to have the script open for others to join.
 - Revision mode (colored pages, revision marks) and locked pages.
 - Script notes, revision marks, tags and beats from `.fdx` files are not imported. The app says so when it opens one.
+- PDF import can mistake a paragraph's type in unusual layouts, and doesn't keep underlining or lyrics.
 - FDX export leaves out sections and notes.
 - Dual dialogue is side by side in PDF, one after the other in the editor.
 - iPad and iPhone.
