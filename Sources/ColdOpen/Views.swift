@@ -66,10 +66,18 @@ struct SidebarView: View {
                     }
                 }
             }
+            if !model.notes.isEmpty {
+                Section("Notes") {
+                    ForEach(model.notes) { note in
+                        Label { Text(note.text).font(.callout).lineLimit(3) } icon: { Image(systemName: "lightbulb") }
+                            .padding(.vertical, 2).tag(note.id)
+                    }
+                }
+            }
         }
         .listStyle(.sidebar)
         .overlay {
-            if isEmpty {
+            if isEmpty, model.notes.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "list.bullet.rectangle").font(.title).foregroundStyle(.tertiary)
                     Text("Your scenes will be listed here").foregroundStyle(.secondary)
@@ -105,8 +113,34 @@ struct SidebarView: View {
     }
 }
 
+/// A place to put a thought without leaving the line being written.
+struct JotView: View {
+    var onDone: (String) -> Void
+    @State private var thought = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "lightbulb").foregroundStyle(.tint)
+            TextField("Jot it down, then press Return", text: $thought)
+                .textFieldStyle(.plain).focused($focused).onSubmit { onDone(thought) }
+        }
+        .font(.body)
+        .padding(14)
+        .frame(width: 340)
+        .onAppear { focused = true }
+    }
+}
+
 struct StatusBar: View {
     @ObservedObject var model: ScriptModel
+
+    @ViewBuilder private var formatLabel: some View {
+        let mistakes = model.issues.filter { !$0.isSuggestion }.count, ideas = model.issues.count - mistakes
+        if mistakes > 0 { Label("\(mistakes) to fix", systemImage: "exclamationmark.circle") }
+        else if ideas > 0 { Label("\(ideas) \(ideas == 1 ? "suggestion" : "suggestions")", systemImage: "text.badge.checkmark") }
+        else { Label("Format", systemImage: "checkmark.circle") }
+    }
 
     private func key(_ name: String, _ result: ElementKind) -> some View {
         HStack(spacing: 6) {
@@ -124,6 +158,11 @@ struct StatusBar: View {
                 key("tab", PageTextView.afterTab(model.kind))
             }
             Spacer()
+            Button { model.checking.toggle() } label: { formatLabel }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .help("Check for lines that aren’t in standard script format")
+                .popover(isPresented: $model.checking, arrowEdge: .top) { FormatPanel(model: model) }
+                .onChange(of: model.checking) { model.editor?.updateSummary() }
             Text("\(model.words.formatted()) \(model.words == 1 ? "word" : "words")").foregroundStyle(.secondary)
             Text(model.showingCards ? "\(model.pageCount) \(model.pageCount == 1 ? "page" : "pages")" : "Page \(model.page) of \(model.pageCount)")
                 .foregroundStyle(.secondary)

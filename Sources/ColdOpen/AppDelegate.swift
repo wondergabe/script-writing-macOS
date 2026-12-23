@@ -152,6 +152,7 @@ enum MainMenu {
                 item("Show Spelling and Grammar", #selector(NSText.showGuessPanel(_:)), ":"),
                 item("Check Spelling While Typing", #selector(NSTextView.toggleContinuousSpellChecking(_:))),
             ]),
+            item("Jot Down an Idea…", #selector(W.jotDown(_:)), "j"), line(),
             item("Suggest Names and Places", #selector(AppDelegate.toggleSuggestions(_:))),
         ])
 
@@ -164,6 +165,7 @@ enum MainMenu {
         let format = menu("Format", [
             item("Bold", #selector(T.toggleBold(_:)), "b"), item("Italic", #selector(T.toggleItalic(_:)), "i"),
             item("Underline", #selector(T.toggleUnderline(_:)), "u"), line(),
+            item("Check Format", #selector(W.checkFormat(_:)), "k", [.command, .shift]), line(),
             item("Number Scenes", #selector(T.numberScenes(_:))),
             item("Remove Scene Numbers", #selector(T.removeSceneNumbers(_:))), line(),
             menu("Paper", Paper.allCases.map { item($0.title, #selector(AppDelegate.setPaper(_:)), object: $0.rawValue) }),
@@ -172,6 +174,7 @@ enum MainMenu {
         let view = menu("View", [
             item("Script", #selector(W.showScript(_:)), "1", [.command, .option]),
             item("Index Cards", #selector(W.showCards(_:)), "2", [.command, .option]), line(),
+            item("Focus on Writing", #selector(W.toggleFocus(_:)), "f", [.command, .shift]),
             item("Show Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
             item("Script Report…", #selector(W.showReport(_:)), "r", [.command, .shift]), line(),
             item("Zoom In", #selector(W.zoomIn(_:)), "+"), item("Zoom Out", #selector(W.zoomOut(_:)), "-"),

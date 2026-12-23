@@ -9,8 +9,11 @@ struct StartView: View {
     var body: some View {
         // Recent scripts are the first to go when the window is short.
         ViewThatFits(in: .vertical) {
-            choices(recent)
-            choices([])
+            // A hidden view still answers VoiceOver, so there has to be nothing in it.
+            if model.isBlank, !model.showingCards {
+                choices(recent)
+                choices([])
+            }
         }
         .frame(width: 330)
         .onAppear(perform: refresh)

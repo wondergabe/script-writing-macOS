@@ -52,6 +52,10 @@ enum ScriptImport {
                 text: "Your Final Draft file has not been changed. \(AppInfo.name) can’t show everything in it, so these were left out: \(left.formatted(.list(type: .and)))."))
         case "fdr":
             throw Problem.oldFinalDraft
+        case "txt":
+            var script = Fountain.parse(try ScriptDocument.decode(data))
+            script.elements = Loose.tidy(script.elements) // often rough notes
+            return Imported(script: script)
         default:
             return Imported(script: Fountain.parse(try ScriptDocument.decode(data)))
         }

@@ -17,7 +17,14 @@ public enum FinalDraft {
         "Scene Heading": .sceneHeading, "Action": .action, "General": .action, "Character": .character,
         "Parenthetical": .parenthetical, "Dialogue": .dialogue, "Transition": .transition, "Shot": .shot,
         "New Act": .centered, "End of Act": .centered, "Singing": .lyrics, "Lyrics": .lyrics,
+        "Summary": .synopsis, "Note": .note,
     ]
+
+    /// "Outline 2 (Sequences)" is a heading in the outline, which never prints.
+    private static func outlineDepth(_ type: String) -> Int? {
+        guard type.hasPrefix("Outline ") else { return nil }
+        return type.dropFirst(8).first?.wholeNumberValue
+    }
 
     // MARK: Reading
 
@@ -28,7 +35,12 @@ public enum FinalDraft {
               let content = root.elements(forName: "Content").first else { throw ImportError.notFDX }
 
         var elements: [Element] = []
-        for p in content.elements(forName: "Paragraph") { append(p, to: &elements) }
+        // Outlines, summaries and notes are hidden text unless the writer has made them print.
+        let shown = Set(root.elements(forName: "ElementSettings").compactMap { e -> String? in
+            guard let type = e.attribute(forName: "Type")?.stringValue, let font = e.elements(forName: "FontSpec").first else { return nil }
+            return font.attribute(forName: "Style")?.stringValue?.contains("HiddenText") == true ? nil : type
+        })
+        for p in content.elements(forName: "Paragraph") { append(p, shown: shown, to: &elements) }
 
         var script = Script(elements: elements)
         if let page = root.elements(forName: "TitlePage").first?.elements(forName: "Content").first {
@@ -62,11 +74,11 @@ public enum FinalDraft {
         }
     }
 
-    private static func append(_ p: XMLElement, to elements: inout [Element]) {
+    private static func append(_ p: XMLElement, shown: Set<String>, to elements: inout [Element]) {
         if let pair = p.elements(forName: "DualDialogue").first {
             var speeches = 0
             for inner in pair.elements(forName: "Paragraph") {
-                append(inner, to: &elements)
+                append(inner, shown: shown, to: &elements)
                 if elements.last?.kind == .character {
                     speeches += 1
                     if speeches == 2 { elements[elements.count - 1].dual = true }
@@ -75,12 +87,18 @@ public enum FinalDraft {
             return
         }
         let type = p.attribute(forName: "Type")?.stringValue ?? "Action"
-        var kind = kinds[type] ?? .action
+        let depth = outlineDepth(type)
+        var kind = depth != nil ? .section : kinds[type] ?? .action
+        if !kind.isPrinted, shown.contains(type) { kind = .action }
         if kind == .action, p.attribute(forName: "Alignment")?.stringValue == "Center" { kind = .centered }
         if p.attribute(forName: "StartsNewPage")?.stringValue == "Yes", !elements.isEmpty {
             elements.append(Element(.pageBreak, ""))
         }
-        var e = Element(kind, runs: runs(p))
+        var e = Element(kind, runs: runs(p), depth: kind == .section ? depth ?? 1 : 1)
+        if kind == .section || kind == .synopsis {
+            // One line each, because that is all a Fountain file has room for.
+            e.runs = [Run(e.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))]
+        }
         if kind == .sceneHeading {
             e.sceneNumber = p.attribute(forName: "Number")?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         }

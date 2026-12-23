@@ -100,10 +100,12 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
         editor.model.$isBlank.combineLatest(editor.model.$showingCards).sink { [weak start] blank, cards in
             start?.isHidden = !blank || cards
         }.store(in: &watching)
+        statusHeight = status.heightAnchor.constraint(equalToConstant: 28)
+        status.clipsToBounds = true
         NSLayoutConstraint.activate([
             clear, middle, start.bottomAnchor.constraint(lessThanOrEqualTo: status.topAnchor, constant: -8), start.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             status.leadingAnchor.constraint(equalTo: root.leadingAnchor), status.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            status.bottomAnchor.constraint(equalTo: root.bottomAnchor), status.heightAnchor.constraint(equalToConstant: 28),
+            status.bottomAnchor.constraint(equalTo: root.bottomAnchor), statusHeight,
             root.widthAnchor.constraint(greaterThanOrEqualToConstant: 480),
         ])
     }
@@ -209,6 +211,7 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
     // MARK: Views
 
     private func setMode(cards show: Bool) {
+        if show, editor.text.isFocusing { toggleFocus(nil) }
         window?.makeFirstResponder(nil) // commits a synopsis that is still being typed
         editor.updateSummary()
         cards.isHidden = !show
@@ -225,8 +228,50 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
     @objc func zoomOut(_ sender: Any?) { editor.zoom -= 0.125 }
     @objc func zoomActual(_ sender: Any?) { editor.zoom = 1 }
 
+    /// Hides everything but the page and fades the rest of the script.
+    @objc func toggleFocus(_ sender: Any?) {
+        let on = !editor.text.isFocusing
+        if on, !cards.isHidden { setMode(cards: false) }
+        editor.text.isFocusing = on
+        statusHeight.constant = on ? 0 : 28
+        if let side = (window?.contentViewController as? NSSplitViewController)?.splitViewItems.first {
+            if on { hadSidebar = !side.isCollapsed }
+            side.animator().isCollapsed = on || !hadSidebar
+        }
+        window?.makeFirstResponder(editor.text)
+    }
+
+    private var hadSidebar = true
+    private var statusHeight: NSLayoutConstraint!
+
+    @objc func checkFormat(_ sender: Any?) {
+        if editor.text.isFocusing { toggleFocus(nil) }
+        editor.model.checking = true
+    }
+
+    @objc func jotDown(_ sender: Any?) {
+        let text = editor.text, p = NSPopover()
+        text.hidePopup()
+        text.scrollRangeToVisible(text.selectedRange())
+        p.behavior = .transient
+        let host = NSHostingController(rootView: JotView { [weak self, weak p] thought in
+            p?.close()
+            self?.editor.text.jot(thought)
+            self?.window?.makeFirstResponder(self?.editor.text)
+        })
+        p.contentViewController = host
+        p.contentSize = host.view.fittingSize // otherwise it opens tall and shrinks away from the caret
+        jotting = p
+        p.show(relativeTo: text.caretRect, of: text, preferredEdge: .maxY)
+        p.contentViewController?.view.window?.makeKey() // so that typing goes into it and not the script
+    }
+
+    private(set) var jotting: NSPopover?
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(toggleFocus(_:)): item.state = editor.text.isFocusing ? .on : .off
+        case #selector(jotDown(_:)): return cards.isHidden
         case #selector(showScript(_:)): item.state = cards.isHidden ? .on : .off
         case #selector(showCards(_:)): item.state = cards.isHidden ? .off : .on
         case #selector(zoomIn(_:)), #selector(zoomOut(_:)), #selector(zoomActual(_:)): return cards.isHidden

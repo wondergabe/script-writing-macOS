@@ -15,6 +15,10 @@ A native screenwriting app for the Mac, written in Swift. "Cold Open" is a worki
 - Title page, script report, scene numbers, dual dialogue, notes, US Letter and A4, dark mode.
 
 - Prompts on every line: a label and hint for what goes there, likely speakers, places and times, and a "what next" menu when you press Return on an empty line.
+- Takes rough writing: `sam (quietly): hey` becomes a cue, a parenthetical and a speech as you type, and pasted notes are sorted into scenes, action and dialogue. Undo keeps a line as typed.
+- Jot Down an Idea (⌘J) files a thought as a note under the current line without moving the caret. Notes are listed in the sidebar and never print.
+- Focus on Writing (⇧⌘F) hides the panels, fades everything but the current line or speech, and holds it at a steady height.
+- Format check (⇧⌘K): 39 checks on headings, character names, dialogue, parentheticals, transitions, action and spacing. Each says why it matters. Mistakes are kept apart from suggestions, most have a one-click fix, and you can ignore a line or turn a check off.
 - Write Together: share an invite and edit one script at the same time, with each other's cursors, your own undo, and writing that carries on through a dropped connection. It connects directly on the same network, and through a small relay elsewhere. The relay passes on messages it can't read and stores nothing.
 
 ## Build

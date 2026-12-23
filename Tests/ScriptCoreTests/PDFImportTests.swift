@@ -175,6 +175,8 @@ final class PDFImportTests: XCTestCase {
         for f in files {
             var script = try FinalDraft.read(Data(contentsOf: f)).script
             script.titlePage = TitlePage()
+            // Outlines don't print, but here they are more text to read back.
+            for i in script.elements.indices where [.section, .synopsis, .note].contains(script.elements[i].kind) { script.elements[i] = Element(.action, runs: script.elements[i].runs) }
             let want = printed(script)
             guard want.count > 5, let result = try? PDFImport.read(PDFExport.render(script, paper: .letter)) else { continue }
             tried += 1

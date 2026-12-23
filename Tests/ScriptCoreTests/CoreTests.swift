@@ -107,6 +107,28 @@ final class FinalDraftTests: XCTestCase {
         XCTAssertEqual(back.notImported, [])
     }
 
+    /// Final Draft's outline lives between the scenes and must not turn into action that prints.
+    func testOutlineStaysOffThePage() throws {
+        let xml = """
+        <FinalDraft DocumentType="Script"><Content>
+        <Paragraph Type="Outline 1 (Acts)"><Text>ACT ONE</Text></Paragraph>
+        <Paragraph Type="Outline 3"><Text>They meet</Text></Paragraph>
+        <Paragraph Type="Summary"><Text>Over\ncoffee.</Text></Paragraph>
+        <Paragraph Type="Scene Heading"><Text>int. bar - day</Text></Paragraph>
+        </Content></FinalDraft>
+        """
+        let e = try FinalDraft.read(Data(xml.utf8)).script.elements
+        XCTAssertEqual(e, [Element(.section, "ACT ONE"), Element(.section, "They meet", depth: 3), Element(.synopsis, "Over coffee."), Element(.sceneHeading, "INT. BAR - DAY")])
+        XCTAssertEqual(Fountain.parseElements(Fountain.write(elements: e)), e)
+
+        func summary(_ style: String) throws -> ElementKind? {
+            let settings = "</Content><ElementSettings Type=\"Summary\"><FontSpec Style=\"\(style)\"/></ElementSettings>"
+            return try FinalDraft.read(Data(xml.replacingOccurrences(of: "</Content>", with: settings).utf8)).script.elements[2].kind
+        }
+        XCTAssertEqual(try summary("Italic+HiddenText"), .synopsis)
+        XCTAssertEqual(try summary("Italic"), .action, "a writer who shows summaries wants them on the page")
+    }
+
     func testRejectsOtherXML() {
         XCTAssertThrowsError(try FinalDraft.read(Data("<html/>".utf8)))
     }

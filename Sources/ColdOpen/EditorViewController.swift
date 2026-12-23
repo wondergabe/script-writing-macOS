@@ -14,7 +14,18 @@ final class ScriptModel: ObservableObject {
     /// Nothing has been written yet.
     @Published var isBlank = true
     @Published var zoom: CGFloat = 1
+    /// What the script has that isn't in standard format, leaving out the line being written while the list is closed.
+    @Published var issues: [FormatIssue] = []
+    @Published var ignored: [FormatIssue] = []
+    @Published var checksOff: [FormatRule] = []
+    @Published var checking = false
+    @Published var notes: [ScriptNote] = []
     weak var editor: EditorViewController?
+}
+
+struct ScriptNote: Identifiable, Equatable {
+    var id: Int
+    var text: String
 }
 
 private final class CenteringClipView: NSClipView {
@@ -52,6 +63,8 @@ final class EditorViewController: NSViewController {
             self?.checkBlank()
             self?.scheduleSummary()
         }
+        text.onFix = { [weak self] in self?.fix($0) }
+        text.onIgnore = { [weak self] in self?.ignore($0) }
         text.onSelectionChange = { [weak self] in self?.selectionChanged() }
         NotificationCenter.default.addObserver(self, selector: #selector(paperChanged), name: .paperChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSScrollView.willStartLiveScrollNotification, object: scroll)
@@ -135,6 +148,15 @@ final class EditorViewController: NSViewController {
             items[i].eighths = printed.eighths(items[i].elements, paper: text.paper)
         }
         if model.items != items { model.items = items }
+        let notes = elements.enumerated().filter { $1.kind == .note && !$1.text.isEmpty }.map { ScriptNote(id: $0.offset, text: $0.element.text) }
+        if model.notes != notes { model.notes = notes }
+        let off = FormatChoices.off
+        let found = FormatChoices.split(FormatCheck.issues(elements, without: off))
+        allIssues = found.shown
+        if model.ignored != found.ignored { model.ignored = found.ignored }
+        let list = FormatRule.allCases.filter(off.contains)
+        if model.checksOff != list { model.checksOff = list }
+        text.marks = Dictionary(allIssues.filter { !$0.isSuggestion }.map { ($0.elements.lowerBound, $0) }) { first, _ in first }
         model.pageCount = printed.pages.count
         model.words = elements.reduce(0) { $0 + ($1.kind.isPrinted ? ScriptStatistics.wordCount($1.text) : 0) }
         selectionChanged()
@@ -146,8 +168,45 @@ final class EditorViewController: NSViewController {
         if model.currentItem != item { model.currentItem = item }
         let page = min(text.currentPage + 1, max(model.pageCount, 1))
         if model.page != page { model.page = page }
+        let issues = model.checking ? allIssues : allIssues.filter { !$0.elements.contains(index) }
+        if model.issues != issues { model.issues = issues }
         let kind = text.currentKind
         if model.kind != kind { model.kind = kind }
+    }
+
+    private var allIssues: [FormatIssue] = []
+
+    func fix(_ issue: FormatIssue) {
+        updateSummary()
+        guard let fix = issue.fix, allIssues.contains(issue) else { return }
+        text.replace(elements: issue.elements, with: fix, named: "Fix Format")
+        updateSummary()
+    }
+
+    func ignore(_ issue: FormatIssue) {
+        FormatChoices.ignore(issue)
+        updateSummary()
+    }
+
+    /// Everything that can be put right without a decision, as one step to undo.
+    func fixAll(where wanted: @escaping (FormatIssue) -> Bool = { _ in true }) {
+        updateSummary()
+        let off = FormatChoices.off
+        let allowed: (FormatIssue) -> Bool = { wanted($0) && !off.contains($0.rule) && !FormatChoices.split([$0]).shown.isEmpty }
+        text.undoManager?.beginUndoGrouping()
+        // In one piece when writing alone. With someone else in the script, line by line, so that their place and words are left alone.
+        if text.session == nil {
+            let here = text.currentElement
+            let result = FormatCheck.fixed(text.elements, keep: here, where: allowed)
+            text.replaceAround(result.elements, old: here, new: result.keep ?? here)
+        }
+        for _ in 0..<500 {
+            guard let issue = FormatCheck.issues(text.elements, without: off).first(where: { $0.isCertain && $0.fix != nil && allowed($0) }) else { break }
+            text.replace(elements: issue.elements, with: issue.fix!, named: "Fix Format")
+        }
+        text.undoManager?.endUndoGrouping()
+        text.undoManager?.setActionName("Fix Format")
+        updateSummary()
     }
 
     func moveItem(from: Int, to: Int) {

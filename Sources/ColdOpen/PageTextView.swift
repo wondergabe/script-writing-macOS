@@ -13,6 +13,11 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     private(set) var pagination = Pagination(pages: [Page()], pageOfElement: [], linesOfElement: [])
     private var pageStarts: Set<Int> = []
 
+    /// The first mistake in each paragraph that has one, shown as a dot in the margin.
+    var marks: [Int: FormatIssue] = [:] { didSet { if marks != oldValue { needsDisplay = true } } }
+    var onFix: ((FormatIssue) -> Void)?
+    var onIgnore: ((FormatIssue) -> Void)?
+
     var onContentChange: (() -> Void)?
     var onSelectionChange: (() -> Void)?
 
@@ -31,7 +36,14 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         undoManager?.registerUndo(withTarget: self, handler: action)
     }
 
-    @objc func undo(_ sender: Any?) { if let session { session.undo() } else { undoManager?.undo() } }
+    @objc func undo(_ sender: Any?) {
+        if let session { session.undo() } else { undoManager?.undo() }
+        // Taking back a conversion says the line was right as typed, so it isn't converted again.
+        if let loosened, currentKind == .action, string_.substring(with: content(at: selectedRange().location)).trimmingCharacters(in: .whitespaces) == loosened {
+            declined.insert(loosened)
+            self.loosened = nil
+        }
+    }
     @objc func redo(_ sender: Any?) { if let session { session.redo() } else { undoManager?.redo() } }
 
     private lazy var popup = SuggestionPopup { [weak self] in self?.pick($0, thenReturn: true) }
@@ -269,6 +281,10 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
                     write(number, x: 547, y: y)
                 }
                 guard line.element < elements.count else { continue }
+                if line.offset == 0, marks[line.element] != nil, !isFocusing, line.element != currentElement {
+                    NSColor.systemOrange.setFill()
+                    NSBezierPath(ovalIn: markRect(y)).fill()
+                }
                 switch elements[line.element].kind {
                 case .note:
                     Styling.noteFill.setFill()
@@ -287,11 +303,58 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         drawCurrentLine()
     }
 
+    // MARK: Focus
+
+    /// Fades everything but the line or speech being written, and keeps it at a steady height in the window.
+    var isFocusing = false {
+        didSet {
+            needsDisplay = true
+            if isFocusing { holdCaretStill() }
+        }
+    }
+
+    /// The paragraphs that belong with the current one: a cue and all of its speech.
+    private var currentBlock: ClosedRange<Int> {
+        var first = min(currentElement, max(elements.count - 1, 0)), last = first
+        guard elements.indices.contains(first), elements[first].kind == .character || elements[first].kind.continuesSpeech else { return first...last }
+        while first > 0, elements[first].kind.continuesSpeech { first -= 1 }
+        while last + 1 < elements.count, elements[last + 1].kind.continuesSpeech { last += 1 }
+        return first...last
+    }
+
+    override func draw(_ dirty: NSRect) {
+        super.draw(dirty)
+        guard isFocusing, !elements.isEmpty else { return }
+        let block = currentBlock, top = offset(ofElement: block.lowerBound) - 3
+        var bottom = CGFloat.greatestFiniteMagnitude
+        if block.upperBound + 1 < elements.count {
+            let next = block.upperBound + 1
+            bottom = offset(ofElement: next) - CGFloat(Metrics.of(elements[next].kind).before) * Metrics.lineHeight + 1
+        }
+        Styling.paper.withAlphaComponent(0.65).setFill()
+        for p in pagination.pages.indices {
+            let sheet = geometry.sheet(p).insetBy(dx: 1, dy: 1)
+            guard sheet.intersects(dirty) else { continue }
+            // Compared before making a rectangle, which would turn a negative height into a positive one.
+            for (from, to) in [(sheet.minY, min(top, sheet.maxY)), (max(bottom, sheet.minY), sheet.maxY)] where to > from {
+                NSRect(x: sheet.minX, y: from, width: sheet.width, height: to - from).intersection(dirty).fill(using: .sourceOver)
+            }
+        }
+    }
+
+    private func holdCaretStill() {
+        guard isFocusing, let clip = enclosingScrollView?.contentView, storage.length > 0 else { return }
+        layoutManager!.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(selectedRange().location + 1, storage.length)))
+        let y = caretPoint(min(selectedRange().location, storage.length - 1)).y - clip.bounds.height * 0.45
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(x: clip.bounds.minX, y: y, width: clip.bounds.width, height: clip.bounds.height)).origin)
+        enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+
     /// Faint words on an empty line that say what goes there.
     static func prompt(for kind: ElementKind) -> String {
         switch kind {
         case .sceneHeading: return "INT. or EXT., then the place and time"
-        case .action: return "What happens? Press Tab for a character"
+        case .action: return "What happens? Or type a name and a colon to speak"
         case .character: return "Who is speaking?"
         case .dialogue: return "What do they say?"
         case .transition: return "CUT TO:"
@@ -334,8 +397,30 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
                                 withAttributes: [.font: Styling.font([]), .foregroundColor: Styling.faint.withAlphaComponent(0.75)])
     }
 
+    private func markRect(_ y: CGFloat) -> NSRect { NSRect(x: SheetGeometry.side + 91, y: y + 3, width: 6, height: 6) }
+
+    private func showMark(at point: NSPoint) -> Bool {
+        guard !isFocusing, let (index, issue) = marks.first(where: { $0.key != currentElement && markRect(offset(ofElement: $0.key)).insetBy(dx: -5, dy: -5).contains(point) }) else { return false }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(withTitle: issue.title, action: nil, keyEquivalent: "").isEnabled = false
+        func add(_ title: String, _ action: Selector) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = issue
+        }
+        if issue.fix != nil { add(issue.action, #selector(fixMark(_:))) }
+        if !issue.excerpt.isEmpty { add("Ignore", #selector(ignoreMark(_:))) }
+        menu.popUp(positioning: nil, at: NSPoint(x: markRect(0).minX, y: offset(ofElement: index) + 14), in: self)
+        return true
+    }
+
+    @objc private func fixMark(_ item: NSMenuItem) { if let issue = item.representedObject as? FormatIssue { onFix?(issue) } }
+    @objc private func ignoreMark(_ item: NSMenuItem) { if let issue = item.representedObject as? FormatIssue { onIgnore?(issue) } }
+
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if showMark(at: point) { return }
         if let chip, chip.rect.insetBy(dx: -3, dy: -3).contains(point) {
             let menu = NSMenu()
             for (n, kind) in (MainMenu.writingKinds + MainMenu.otherKinds).enumerated() {
@@ -432,6 +517,8 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
             fixTypingAttributes()
             popupIfMoved()
             needsDisplay = true
+            // A click already shows where the caret is; moving the page under the pointer would be a surprise.
+            if ranges.count == 1, selectedRange().length == 0, NSApp?.currentEvent?.type != .leftMouseUp, NSApp?.currentEvent?.type != .leftMouseDown { holdCaretStill() }
             onSelectionChange?()
             session?.textChanged()
         }
@@ -467,11 +554,18 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     }
 
     private func contentChanged() {
-        let before = pageContainer.bands
+        let before = pageContainer.bands, count = elements.count
         unifyParagraphs()
         repaginate()
+        // Keeps each dot beside its line until the next check, a moment from now.
+        let shift = elements.count - count
+        if shift != 0, !marks.isEmpty {
+            let here = currentElement - shift
+            marks = Dictionary(marks.map { ($0.key > here ? $0.key + shift : $0.key, $0.value) }) { first, _ in first }
+        }
         fixTypingAttributes()
         if before != pageContainer.bands, window?.firstResponder === self { scrollRangeToVisible(selectedRange()) }
+        if window?.firstResponder === self { holdCaretStill() }
         onContentChange?()
         session?.showCarets()
         session?.textChanged()
@@ -695,6 +789,7 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         super.insertText(kind.isUppercase ? text.uppercased() : text, replacementRange: replacementRange)
         if kind == .action || kind == .sceneHeading { completeIntro(after: text) }
         if kind == .action, currentKind == .action { detectElement(after: text) }
+        if kind == .action, currentKind == .action { detectSpeech(after: text) }
         updatePopup()
     }
 
@@ -736,6 +831,98 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         } else if (text.hasSuffix(" TO:") && text == text.uppercased() && text.count < 40) || text == "FADE OUT." || text == "FADE TO BLACK." {
             setKind(.transition, at: range.location)
         }
+    }
+
+    /// The last line that was turned into a speech, as typed, and those the writer has changed back.
+    private var loosened: String?
+    private var declined: Set<String> = []
+
+    /// "sam: " becomes SAM's cue with the caret in the speech below it.
+    private func detectSpeech(after typed: String) {
+        let caret = selectedRange(), range = content(at: caret.location)
+        guard typed == " " || typed.count > 4, caret.length == 0, caret.location == NSMaxRange(range) else { return }
+        let text = string_.substring(with: range)
+        guard text.contains(":"), typed.count > 4 || text.hasSuffix(": "), !declined.contains(text.trimmingCharacters(in: .whitespaces)) else { return }
+        guard let said = Loose.speech(Styling.runs(storage, range), known: people) else { return }
+        breakUndoCoalescing()
+        put(said, over: range)
+        undoManager?.setActionName("Change to Dialogue")
+        loosened = text.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Everyone who has spoken or been introduced by the action.
+    private var people: Set<String> {
+        let smart = SmartType(elements, skipping: currentElement)
+        return Set(smart.characters + smart.introduced)
+    }
+
+    /// Puts whole paragraphs in place of others, leaving the caret at the end of them. `range` leaves out the last line ending.
+    private func put(_ new: [Element], over range: NSRange) {
+        guard let last = new.last else { return }
+        let text = Styling.attributed(new)
+        guard replace(range, with: text) else { return }
+        let end = range.location + text.length
+        // The line ending that was there still has the old type.
+        if meta(at: end).kind != last.kind { apply(ParagraphMeta(last), at: end) }
+        setSelectedRange(NSRange(location: end, length: 0))
+        fixTypingAttributes()
+    }
+
+    /// Replaces paragraphs from outside the text, such as a formatting fix, without losing the writer's place.
+    func replace(elements which: Range<Int>, with new: [Element], named name: String) {
+        guard !which.isEmpty, which.upperBound <= starts.count else { return }
+        let saved = selectedRange().location, before = storage.length
+        var range = NSRange(location: starts[which.lowerBound], length: 0)
+        range.length = NSMaxRange(content(at: starts[which.upperBound - 1])) - range.location
+        undoManager?.beginUndoGrouping()
+        breakUndoCoalescing()
+        if new.isEmpty {
+            if NSMaxRange(range) < storage.length - 1 { range.length += 1 }
+            else if range.location > 0 { range.location -= 1; range.length += 1 }
+            replace(range, with: NSAttributedString())
+        } else {
+            put(new, over: range)
+        }
+        undoManager?.endUndoGrouping()
+        undoManager?.setActionName(name)
+        setSelectedRange(NSRange(location: saved > NSMaxRange(range) ? saved + storage.length - before : min(saved, NSMaxRange(range)), length: 0))
+        hidePopup()
+    }
+
+    /// Puts a corrected script in place, leaving one paragraph and the caret in it untouched. `old` and `new` are where it was and is.
+    func replaceAround(_ list: [Element], old: Int, new: Int) {
+        guard elements.indices.contains(old), list.indices.contains(new) else { return }
+        func swap(_ range: Range<Int>, _ with: ArraySlice<Element>) {
+            let was = elements[range]
+            let head = zip(was, with).prefix { $0 == $1 }.count
+            let tail = zip(was.dropFirst(head).reversed(), with.dropFirst(head).reversed()).prefix { $0 == $1 }.count
+            let part = (range.lowerBound + head)..<(range.upperBound - tail), fresh = Array(with.dropFirst(head).dropLast(tail))
+            if part.isEmpty { return } // whatever is left is fixed one at a time
+            replace(elements: part, with: fresh, named: "Fix Format")
+        }
+        swap((old + 1)..<elements.count, list[(new + 1)...])
+        swap(0..<old, list[..<new])
+    }
+
+    /// Files a thought as a note below the current line, or below the whole speech, without moving the caret.
+    func jot(_ thought: String) {
+        let thought = thought.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard !thought.isEmpty, !starts.isEmpty else { return }
+        let saved = selectedRange()
+        let end = NSMaxRange(content(at: starts[currentBlock.upperBound]))
+        let note = Styling.attributed([Element(.note, thought)])
+        note.insert(NSAttributedString(string: "\n", attributes: Styling.attributes(meta(at: end))), at: 0)
+        breakUndoCoalescing()
+        undoManager?.beginUndoGrouping()
+        replace(NSRange(location: end, length: 0), with: note)
+        undoManager?.endUndoGrouping()
+        undoManager?.setActionName("Jot Down")
+        setSelectedRange(saved)
+    }
+
+    /// Where the caret is drawn, for pointing a popover at it.
+    var caretRect: NSRect {
+        NSRect(origin: caretPoint(min(selectedRange().location, storage.length - 1)), size: NSSize(width: 1, height: Metrics.lineHeight))
     }
 
     private func typeRaw(_ s: String) {
@@ -999,7 +1186,8 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     func insertPlain(_ text: String) {
         let body = text.trimmingCharacters(in: .newlines)
         if body.contains(where: \.isNewline) {
-            insert(Fountain.parseElements(body), inline: false)
+            let known = Set(elements.lazy.filter { $0.kind == .character }.map { SmartType.name($0.text) })
+            insert(Loose.tidy(Fountain.parseElements(body), known: known), inline: false)
         } else {
             insert([Element(.action, body)], inline: true)
         }
