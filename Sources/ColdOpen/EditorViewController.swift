@@ -14,7 +14,6 @@ final class ScriptModel: ObservableObject {
     @Published var tabKind: ElementKind = .action
     @Published var showingCards = false
     /// Nothing has been written yet.
-    @Published var isBlank = true
     @Published var zoom: CGFloat = 1
     /// What the script has that isn't in standard format, leaving out the line being written while the list is closed.
     @Published var issues: [FormatIssue] = []
@@ -62,7 +61,6 @@ final class EditorViewController: NSViewController {
         model.editor = self
         text.paper = .preferred
         text.onContentChange = { [weak self] in
-            self?.checkBlank()
             self?.scheduleSummary()
         }
         text.onFix = { [weak self] in self?.fix($0) }
@@ -109,11 +107,6 @@ final class EditorViewController: NSViewController {
 
     @objc private func pinched() { zoom = scroll.magnification }
 
-    private func checkBlank() {
-        let blank = text.string.allSatisfy(\.isNewline) && text.string.count < 3
-        if model.isBlank != blank { model.isBlank = blank }
-    }
-
     func zoomToWidth() { zoom = scroll.contentView.frame.width / text.frame.width }
 
     @objc private func scrolled() { text.hidePopup() }
@@ -141,7 +134,6 @@ final class EditorViewController: NSViewController {
 
     func updateSummary() {
         pending?.cancel()
-        checkBlank()
         let elements = text.elements
         let printed = Paginator(paper: text.paper).paginate(elements)
         var items = OutlineItem.items(elements)

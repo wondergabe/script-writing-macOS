@@ -96,6 +96,11 @@ final class ScriptDocument: NSDocument {
 
     override func defaultDraftName() -> String { importedName ?? "Untitled Script" }
 
+    override func showWindows() {
+        super.showWindows()
+        StartWindow.shared.close()
+    }
+
     override func makeWindowControllers() {
         let controller = ScriptWindowController(document: self, elements: loaded)
         addWindowController(controller)

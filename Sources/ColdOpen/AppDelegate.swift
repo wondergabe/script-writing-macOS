@@ -44,6 +44,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationDidFinishLaunching(_ notification: Notification) { NSApp.activate(ignoringOtherApps: true) }
 
+    /// With nothing open, choosing what to write comes before a page to write on.
+    func applicationOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        StartWindow.shared.show()
+        return true
+    }
+
+    @objc func showStart(_ sender: Any?) { StartWindow.shared.show() }
+
     func applicationWillTerminate(_ notification: Notification) {
         for case let document as ScriptDocument in NSDocumentController.shared.documents { document.keepProject(now: true) }
     }
@@ -214,7 +222,7 @@ enum MainMenu {
 
         let window = menu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Zoom", #selector(NSWindow.performZoom(_:))),
-            line(), item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))),
+            line(), item("Welcome to \(name)", #selector(AppDelegate.showStart(_:))), item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))),
         ])
         NSApp.windowsMenu = window.submenu
         let help = menu("Help", [item("Open Sample Script", #selector(AppDelegate.openSample(_:)))])

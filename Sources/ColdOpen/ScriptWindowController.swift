@@ -7,7 +7,6 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
     let editor = EditorViewController()
     private let content = NSViewController()
     private var cards: NSView!
-    private(set) var startView: NSView!
     private let elementPicker = NSPopUpButton()
     private let modePicker = NSSegmentedControl(labels: ["Script", "Cards"], trackingMode: .selectOne, target: nil, action: nil)
     private var watching: Set<AnyCancellable> = []
@@ -78,11 +77,7 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
         board.sizingOptions = []
         cards = board
         cards.isHidden = true
-        let start = NSHostingView(rootView: StartView(model: editor.model))
-        start.sizingOptions = [.intrinsicContentSize]
-        start.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        startView = start
-        for v in [editor.view, cards!, status, start] {
+        for v in [editor.view, cards!, status] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -92,18 +87,9 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
                 v.topAnchor.constraint(equalTo: root.topAnchor), v.bottomAnchor.constraint(equalTo: status.topAnchor),
             ])
         }
-        // Below the first line of the page, however far it is zoomed.
-        let clear = start.topAnchor.constraint(greaterThanOrEqualTo: root.safeAreaLayoutGuide.topAnchor, constant: 190)
-        let middle = start.centerYAnchor.constraint(equalTo: editor.view.centerYAnchor, constant: 30)
-        middle.priority = .defaultLow
-        editor.model.$zoom.sink { clear.constant = 104 * $0 + 48 }.store(in: &watching)
-        editor.model.$isBlank.combineLatest(editor.model.$showingCards).sink { [weak start] blank, cards in
-            start?.isHidden = !blank || cards
-        }.store(in: &watching)
         statusHeight = status.heightAnchor.constraint(equalToConstant: 28)
         status.clipsToBounds = true
         NSLayoutConstraint.activate([
-            clear, middle, start.bottomAnchor.constraint(lessThanOrEqualTo: status.topAnchor, constant: -8), start.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             status.leadingAnchor.constraint(equalTo: root.leadingAnchor), status.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             status.bottomAnchor.constraint(equalTo: root.bottomAnchor), statusHeight,
             root.widthAnchor.constraint(greaterThanOrEqualToConstant: 480),
