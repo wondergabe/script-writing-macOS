@@ -11,6 +11,9 @@ app="dist/Cold Open.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/ColdOpen" "$app/Contents/MacOS/ColdOpen"
+# SwiftPM stamps the oldest supported macOS as the SDK, which makes macOS draw the app in its old style.
+vtool -set-build-version macos 14.0 "$(xcrun --sdk macosx --show-sdk-version)" -replace \
+  -output "$app/Contents/MacOS/ColdOpen" "$app/Contents/MacOS/ColdOpen" 2>/dev/null
 cp Resources/Info.plist "$app/Contents/Info.plist"
 cp Resources/Sample.fountain "$app/Contents/Resources/"
 if [[ ! -f .build/AppIcon.icns || scripts/make-icon.swift -nt .build/AppIcon.icns ]]; then

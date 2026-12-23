@@ -213,7 +213,7 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         layoutManager!.ensureLayout(forCharacterRange: NSRange(location: 0, length: starts[index] + 1))
         setSelectedRange(NSRange(location: NSMaxRange(content(at: starts[index])), length: 0))
         guard let clip = enclosingScrollView?.contentView else { return }
-        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: NSPoint(x: clip.bounds.minX, y: offset(ofElement: index) - 60), size: clip.bounds.size)).origin)
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: NSPoint(x: clip.bounds.minX, y: offset(ofElement: index) - 60 - clip.contentInsets.top), size: clip.bounds.size)).origin)
         enclosingScrollView?.reflectScrolledClipView(clip)
         window?.makeFirstResponder(self)
     }
@@ -236,11 +236,19 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         let small = Styling.attributes(ParagraphMeta(.action)).merging([.foregroundColor: Styling.faint]) { $1 }
         for (p, page) in pagination.pages.enumerated() {
             let sheet = geometry.sheet(p)
-            guard sheet.insetBy(dx: -2, dy: -2).intersects(rect) else { continue }
+            guard sheet.insetBy(dx: -8, dy: -8).intersects(rect) else { continue }
+            // A soft shadow from a few faint outlines, because a real blur is slow to redraw while typing.
+            NSColor.black.withAlphaComponent(0.013).setFill()
+            for spread in 1...6 {
+                let s = CGFloat(spread)
+                NSBezierPath(roundedRect: sheet.insetBy(dx: -s, dy: -s).offsetBy(dx: 0, dy: 1.5), xRadius: 2 + s, yRadius: 2 + s).fill()
+            }
+            let shape = NSBezierPath(roundedRect: sheet, xRadius: 2, yRadius: 2)
             Styling.paper.setFill()
-            sheet.fill()
-            Styling.paperEdge.setFill()
-            sheet.insetBy(dx: -0.5, dy: -0.5).frame(withWidth: 0.5)
+            shape.fill()
+            Styling.paperEdge.setStroke()
+            shape.lineWidth = 0.5
+            shape.stroke()
 
             func write(_ s: String, x: CGFloat, y: CGFloat) {
                 (s as NSString).draw(at: NSPoint(x: sheet.minX + x, y: y), withAttributes: small)
@@ -307,15 +315,15 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         let title = elements[index].kind.title
         let size = (title as NSString).size(withAttributes: [.font: Self.chipFont])
         let y = offset(ofElement: index)
-        return (NSRect(x: SheetGeometry.side + 94 - size.width - 8, y: y - 1, width: size.width + 8, height: 14), title)
+        return (NSRect(x: SheetGeometry.side + 96 - size.width - 12, y: y - 1, width: size.width + 12, height: 14), title)
     }
 
     private func drawCurrentLine() {
         let index = currentElement
         if let chip {
             NSColor.controlAccentColor.withAlphaComponent(0.13).setFill()
-            NSBezierPath(roundedRect: chip.rect, xRadius: 4, yRadius: 4).fill()
-            (chip.title as NSString).draw(at: NSPoint(x: chip.rect.minX + 4, y: chip.rect.minY + 1),
+            NSBezierPath(roundedRect: chip.rect, xRadius: 7, yRadius: 7).fill()
+            (chip.title as NSString).draw(at: NSPoint(x: chip.rect.minX + 6, y: chip.rect.minY + 1),
                                           withAttributes: [.font: Self.chipFont, .foregroundColor: Styling.outline])
         }
         guard index < elements.count, elements[index].text.isEmpty, !hasMarkedText() else { return }

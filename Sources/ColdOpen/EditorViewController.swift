@@ -11,6 +11,9 @@ final class ScriptModel: ObservableObject {
     @Published var words = 0
     @Published var kind: ElementKind = .sceneHeading
     @Published var showingCards = false
+    /// Nothing has been written yet.
+    @Published var isBlank = true
+    @Published var zoom: CGFloat = 1
     weak var editor: EditorViewController?
 }
 
@@ -45,13 +48,58 @@ final class EditorViewController: NSViewController {
 
         model.editor = self
         text.paper = .preferred
-        text.onContentChange = { [weak self] in self?.scheduleSummary() }
+        text.onContentChange = { [weak self] in
+            self?.checkBlank()
+            self?.scheduleSummary()
+        }
         text.onSelectionChange = { [weak self] in self?.selectionChanged() }
         NotificationCenter.default.addObserver(self, selector: #selector(paperChanged), name: .paperChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSScrollView.willStartLiveScrollNotification, object: scroll)
-        let zoom = UserDefaults.standard.double(forKey: "zoom")
-        scroll.magnification = zoom > 0 ? zoom : 1.25
+        scroll.magnification = chosenZoom
+        model.zoom = scroll.magnification
+        NotificationCenter.default.addObserver(self, selector: #selector(pinched), name: NSScrollView.didEndLiveMagnifyNotification, object: scroll)
     }
+
+    private var isPlaced = false
+    private var fittedWidth: CGFloat = 0
+
+    private var chosenZoom: CGFloat {
+        let saved = UserDefaults.standard.double(forKey: "zoom")
+        return saved > 0 ? saved : 1.25
+    }
+
+    /// In a window too narrow for the chosen zoom the page shrinks to fit, and grows back when there is room.
+    private func fitWidth() {
+        let width = scroll.contentView.frame.width
+        guard width > 0, text.frame.width > 0, width != fittedWidth else { return }
+        fittedWidth = width
+        let fitting = max(scroll.minMagnification, min(chosenZoom, width / text.frame.width))
+        if abs(fitting - scroll.magnification) > 0.001 { magnify(to: fitting) }
+    }
+
+    private func magnify(to value: CGFloat) {
+        scroll.setMagnification(value, centeredAt: NSPoint(x: text.bounds.midX, y: scroll.contentView.bounds.midY))
+        model.zoom = scroll.magnification
+    }
+
+    /// Starts at the very top, below the toolbar that pages scroll under.
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        fitWidth()
+        guard !isPlaced, view.window != nil, scroll.contentInsets.top > 0 else { return }
+        isPlaced = true
+        scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.minX, y: -scroll.contentView.contentInsets.top))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    @objc private func pinched() { zoom = scroll.magnification }
+
+    private func checkBlank() {
+        let blank = text.string.allSatisfy(\.isNewline) && text.string.count < 3
+        if model.isBlank != blank { model.isBlank = blank }
+    }
+
+    func zoomToWidth() { zoom = scroll.contentView.frame.width / text.frame.width }
 
     @objc private func scrolled() { text.hidePopup() }
 
@@ -63,8 +111,7 @@ final class EditorViewController: NSViewController {
     var zoom: CGFloat {
         get { scroll.magnification }
         set {
-            let middle = NSPoint(x: text.bounds.midX, y: scroll.contentView.bounds.midY)
-            scroll.setMagnification(newValue, centeredAt: middle)
+            magnify(to: newValue)
             UserDefaults.standard.set(Double(scroll.magnification), forKey: "zoom")
         }
     }
@@ -79,6 +126,7 @@ final class EditorViewController: NSViewController {
 
     func updateSummary() {
         pending?.cancel()
+        checkBlank()
         let elements = text.elements
         let printed = Paginator(paper: text.paper).paginate(elements)
         var items = OutlineItem.items(elements)

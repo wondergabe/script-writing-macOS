@@ -19,7 +19,8 @@ final class SuggestionPopup {
         back.material = .menu
         back.state = .active
         back.wantsLayer = true
-        back.layer?.cornerRadius = 7
+        back.layer?.cornerRadius = 11
+        back.layer?.cornerCurve = .continuous
         back.layer?.masksToBounds = true
         list = ListView()
         list.onPick = onPick
@@ -57,7 +58,7 @@ final class SuggestionPopup {
     }
 
     private final class ListView: NSView {
-        static let row: CGFloat = 22
+        static let row: CGFloat = 24
         static let text: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]
         var choices: [(label: String, detail: String)] = []
         var selection = 0
@@ -72,14 +73,14 @@ final class SuggestionPopup {
                 var attributes = Self.text
                 if i == selection {
                     NSColor.selectedContentBackgroundColor.setFill()
-                    NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+                    NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
                     attributes[.foregroundColor] = NSColor.alternateSelectedControlTextColor
                 }
-                (choice.label as NSString).draw(at: NSPoint(x: rect.minX + 8, y: rect.minY + 3), withAttributes: attributes)
+                (choice.label as NSString).draw(at: NSPoint(x: rect.minX + 8, y: rect.minY + 4), withAttributes: attributes)
                 if !choice.detail.isEmpty {
                     if i != selection { attributes[.foregroundColor] = NSColor.secondaryLabelColor }
                     let w = (choice.detail as NSString).size(withAttributes: attributes).width
-                    (choice.detail as NSString).draw(at: NSPoint(x: rect.maxX - w - 8, y: rect.minY + 3), withAttributes: attributes)
+                    (choice.detail as NSString).draw(at: NSPoint(x: rect.maxX - w - 8, y: rect.minY + 4), withAttributes: attributes)
                 }
             }
         }

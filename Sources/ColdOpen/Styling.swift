@@ -52,9 +52,9 @@ enum Styling {
         NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
     }
 
-    static let desk = dynamic(NSColor(white: 0.90, alpha: 1), NSColor(white: 0.10, alpha: 1))
+    static let desk = dynamic(NSColor(white: 0.945, alpha: 1), NSColor(white: 0.105, alpha: 1))
     static let paper = dynamic(.white, NSColor(white: 0.165, alpha: 1))
-    static let paperEdge = dynamic(NSColor(white: 0.78, alpha: 1), NSColor(white: 0.26, alpha: 1))
+    static let paperEdge = dynamic(NSColor(white: 0, alpha: 0.10), NSColor(white: 1, alpha: 0.09))
     static let ink = dynamic(NSColor(white: 0.08, alpha: 1), NSColor(white: 0.90, alpha: 1))
     static let faint = dynamic(NSColor(white: 0.48, alpha: 1), NSColor(white: 0.58, alpha: 1))
     static let outline = dynamic(NSColor(red: 0.12, green: 0.38, blue: 0.62, alpha: 1), NSColor(red: 0.50, green: 0.75, blue: 0.98, alpha: 1))

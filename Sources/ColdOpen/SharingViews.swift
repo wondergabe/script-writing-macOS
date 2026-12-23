@@ -176,7 +176,13 @@ struct JoinForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Paste the invite you were sent, or type its code.")
+            HStack(spacing: 12) {
+                Image(systemName: "person.2.fill").font(.title).foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Join a Script").font(.headline)
+                    Text("Paste the invite you were sent, or type its code.").foregroundStyle(.secondary)
+                }
+            }
             TextField("Invite", text: $text, prompt: Text("ABCD-EFGH-JKMN")).font(.title3.monospaced()).onSubmit(join)
             LabeledContent("Your name") { TextField("Your name", text: $name).labelsHidden().onSubmit(join) }
             if let problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }

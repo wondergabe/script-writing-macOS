@@ -7,6 +7,7 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
     let editor = EditorViewController()
     private let content = NSViewController()
     private var cards: NSView!
+    private(set) var startView: NSView!
     private let elementPicker = NSPopUpButton()
     private let modePicker = NSSegmentedControl(labels: ["Script", "Cards"], trackingMode: .selectOne, target: nil, action: nil)
     private var watching: Set<AnyCancellable> = []
@@ -52,6 +53,7 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
         let toolbar = NSToolbar(identifier: "ScriptToolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
+        toolbar.centeredItemIdentifiers = [Item.mode]
         window.toolbar = toolbar
 
         editor.text.load(elements)
@@ -76,17 +78,30 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
         board.sizingOptions = []
         cards = board
         cards.isHidden = true
-        for v in [editor.view, cards!, status] {
+        let start = NSHostingView(rootView: StartView(model: editor.model))
+        start.sizingOptions = [.intrinsicContentSize]
+        start.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        startView = start
+        for v in [editor.view, cards!, status, start] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
         for v in [editor.view, cards!] {
             NSLayoutConstraint.activate([
                 v.leadingAnchor.constraint(equalTo: root.leadingAnchor), v.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-                v.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor), v.bottomAnchor.constraint(equalTo: status.topAnchor),
+                v.topAnchor.constraint(equalTo: root.topAnchor), v.bottomAnchor.constraint(equalTo: status.topAnchor),
             ])
         }
+        // Below the first line of the page, however far it is zoomed.
+        let clear = start.topAnchor.constraint(greaterThanOrEqualTo: root.safeAreaLayoutGuide.topAnchor, constant: 190)
+        let middle = start.centerYAnchor.constraint(equalTo: editor.view.centerYAnchor, constant: 30)
+        middle.priority = .defaultLow
+        editor.model.$zoom.sink { clear.constant = 104 * $0 + 48 }.store(in: &watching)
+        editor.model.$isBlank.combineLatest(editor.model.$showingCards).sink { [weak start] blank, cards in
+            start?.isHidden = !blank || cards
+        }.store(in: &watching)
         NSLayoutConstraint.activate([
+            clear, middle, start.bottomAnchor.constraint(lessThanOrEqualTo: status.topAnchor, constant: -8), start.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             status.leadingAnchor.constraint(equalTo: root.leadingAnchor), status.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             status.bottomAnchor.constraint(equalTo: root.bottomAnchor), status.heightAnchor.constraint(equalToConstant: 28),
             root.widthAnchor.constraint(greaterThanOrEqualToConstant: 480),
@@ -113,7 +128,7 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, Item.element, .flexibleSpace, Item.mode, .flexibleSpace, Item.title, Item.report, Item.export, Item.share]
+        [.toggleSidebar, .sidebarTrackingSeparator, Item.element, .flexibleSpace, Item.mode, .flexibleSpace, Item.title, Item.report, .space, Item.export, Item.share]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
@@ -155,7 +170,24 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
             item.view = host
             item.label = "Write Together"
             shareView = host
-        case Item.export: button("Export as PDF", "square.and.arrow.up", #selector(ScriptDocument.exportPDF(_:)), script)
+        case Item.export:
+            let export = NSMenuToolbarItem(itemIdentifier: id)
+            export.label = "Export"
+            export.toolTip = "Export or print"
+            export.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Export")
+            export.showsIndicator = false
+            let menu = NSMenu()
+            func add(_ title: String, _ symbol: String, _ action: Selector) {
+                let i = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+                i.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                i.target = script
+            }
+            add("PDF…", "doc.richtext", #selector(ScriptDocument.exportPDF(_:)))
+            add("Final Draft…", "doc.badge.arrow.up", #selector(ScriptDocument.exportFDX(_:)))
+            menu.addItem(.separator())
+            add("Print…", "printer", #selector(NSDocument.printDocument(_:)))
+            export.menu = menu
+            return export
         default: return nil
         }
         return item
