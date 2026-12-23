@@ -951,6 +951,17 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         }
     }
 
+    /// What Tab does where the caret is.
+    var tabResult: ElementKind {
+        let kind = currentKind
+        guard content(at: selectedRange().location).length == 0 else { return Self.afterTab(kind) }
+        return kind == .dialogue || kind == .parenthetical ? Self.afterTab(kind) : Self.cycled(kind, by: 1)
+    }
+
+    private static func cycled(_ kind: ElementKind, by step: Int) -> ElementKind {
+        cycle[((cycle.firstIndex(of: kind) ?? 0) + step + cycle.count) % cycle.count]
+    }
+
     /// Order in which Tab changes an empty line.
     private static let cycle: [ElementKind] = [.action, .character, .transition, .sceneHeading]
 
@@ -998,7 +1009,9 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     }
 
     override func insertTab(_ sender: Any?) {
-        if popup.isVisible, !choosingKind {
+        // On an empty line Tab goes on to the next kind of line. The list there is only an offer, for Return or the arrow keys.
+        let isOffer = content(at: selectedRange().location).length == 0 && !popup.isChosen
+        if popup.isVisible, !choosingKind, !isOffer {
             if popup.selection >= 0 { pick(popup.selection, thenReturn: false); return }
             if currentKind == .parenthetical { pick(0, thenReturn: false); return }
         }
@@ -1032,8 +1045,7 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         if kind == .dialogue || kind == .parenthetical {
             setKind(kind == .dialogue ? .parenthetical : .dialogue, at: caret)
         } else {
-            let i = Self.cycle.firstIndex(of: kind) ?? 0
-            setKind(Self.cycle[(i + (forward ? 1 : Self.cycle.count - 1)) % Self.cycle.count], at: caret)
+            setKind(Self.cycled(kind, by: forward ? 1 : -1), at: caret)
         }
         updatePopup(opening: true)
     }

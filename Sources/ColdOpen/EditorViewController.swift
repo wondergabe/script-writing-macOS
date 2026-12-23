@@ -10,6 +10,8 @@ final class ScriptModel: ObservableObject {
     @Published var pageCount = 1
     @Published var words = 0
     @Published var kind: ElementKind = .sceneHeading
+    /// What Tab would do now.
+    @Published var tabKind: ElementKind = .action
     @Published var showingCards = false
     /// Nothing has been written yet.
     @Published var isBlank = true
@@ -172,6 +174,7 @@ final class EditorViewController: NSViewController {
         if model.issues != issues { model.issues = issues }
         let kind = text.currentKind
         if model.kind != kind { model.kind = kind }
+        if model.tabKind != text.tabResult { model.tabKind = text.tabResult }
     }
 
     private var allIssues: [FormatIssue] = []

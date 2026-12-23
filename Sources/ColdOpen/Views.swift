@@ -155,7 +155,7 @@ struct StatusBar: View {
         HStack(spacing: 16) {
             if !model.showingCards {
                 key("return", PageTextView.afterReturn(model.kind))
-                key("tab", PageTextView.afterTab(model.kind))
+                key("tab", model.tabKind)
             }
             Spacer()
             Button { model.checking.toggle() } label: { formatLabel }

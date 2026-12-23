@@ -8,6 +8,8 @@ final class SuggestionPopup {
 
     private(set) var isVisible = false
     var selection: Int { list.selection }
+    /// Whether the writer has used the arrow keys to choose a row.
+    private(set) var isChosen = false
 
     init(onPick: @escaping (Int) -> Void) {
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -31,6 +33,7 @@ final class SuggestionPopup {
 
     /// With `choosing` off nothing is selected, so Return and Tab keep their usual meaning until an arrow key picks a row.
     func show(_ choices: [(label: String, detail: String)], choosing: Bool = true, at anchor: NSRect, in window: NSWindow) {
+        isChosen = false
         list.choices = choices
         list.selection = choosing ? 0 : -1
         func width(_ s: String) -> CGFloat { s.isEmpty ? 0 : (s as NSString).size(withAttributes: ListView.text).width }
@@ -54,6 +57,7 @@ final class SuggestionPopup {
 
     func move(_ by: Int) {
         guard !list.choices.isEmpty else { return }
+        isChosen = true
         list.selection = (max(list.selection, by > 0 ? -1 : 0) + by + list.choices.count) % list.choices.count
         list.needsDisplay = true
     }
