@@ -1,0 +1,48 @@
+# Cold Open
+
+A native screenwriting app for the Mac, written in Swift. "Cold Open" is a working title.
+
+## What it does
+
+- Lays out scripts on real pages as you type, with standard margins, `(MORE)` and `(CONT'D)`.
+- Moves between elements with Return and Tab, and suggests names, places and times you've already used.
+- Shows scenes in a sidebar and as index cards. Drag to reorder them.
+- Saves [Fountain](https://fountain.io) files, which are plain text that other screenwriting apps can open.
+- Opens Final Draft `.fdx` files as new scripts, leaving the original alone. Exports PDF and `.fdx`.
+- Title page, script report, scene numbers, dual dialogue, notes, US Letter and A4, dark mode.
+
+- Prompts on every line: a label and hint for what goes there, likely speakers, places and times, and a "what next" menu when you press Return on an empty line.
+- Write Together: share an invite and edit one script at the same time, with each other's cursors, your own undo, and writing that carries on through a dropped connection. It connects directly on the same network, and through a small relay elsewhere. The relay passes on messages it can't read and stores nothing.
+
+## Build
+
+Needs macOS 14 or later and Xcode.
+
+```bash
+scripts/build-app.sh
+```
+
+This makes `dist/Cold Open.app`. Drag it to Applications to install it. Add `--universal` to support Intel Macs.
+The app is signed for local use only. To share it with others, sign it with a Developer ID (`SIGN_IDENTITY`) and notarize it.
+
+```bash
+scripts/test.sh
+```
+
+### Relay
+
+`relay/` is a Cloudflare Worker that connects writers who aren't on the same network. To run your own: `cd relay && npm install && npx wrangler login && npx wrangler deploy`, then put its address in `ColdOpenRelay` in `Resources/Info.plist`. Without an address, sharing works on the local network only.
+
+## Layout
+
+- `Sources/ScriptCore`: script model, Fountain and FDX, pagination, PDF. No interface code.
+- `Sources/ColdOpen`: the app.
+
+## Not there yet
+
+- The person sharing has to have the script open for others to join.
+- Revision mode (colored pages, revision marks) and locked pages.
+- Script notes, revision marks, tags and beats from `.fdx` files are not imported. The app says so when it opens one.
+- FDX export leaves out sections and notes.
+- Dual dialogue is side by side in PDF, one after the other in the editor.
+- iPad and iPhone.

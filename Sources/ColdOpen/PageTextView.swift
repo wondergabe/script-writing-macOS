@@ -1,0 +1,1098 @@
+import AppKit
+import ScriptCore
+
+/// The screenplay editor. The text always ends with one extra "\n" that the insertion point can't
+/// pass, so every paragraph, even an empty last one, has a character that carries its element type.
+final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDelegate {
+    static let elementsType = NSPasteboard.PasteboardType("com.wondergabe.coldopen.elements")
+
+    var paper: Paper = .letter { didSet { geometry = SheetGeometry(paper: paper); repaginate(force: true) } }
+    private(set) var geometry = SheetGeometry(paper: .letter)
+    private(set) var elements: [Element] = []
+    private(set) var starts: [Int] = []
+    private(set) var pagination = Pagination(pages: [Page()], pageOfElement: [], linesOfElement: [])
+    private var pageStarts: Set<Int> = []
+
+    var onContentChange: (() -> Void)?
+    var onSelectionChange: (() -> Void)?
+
+    /// Set while the script is shared. Undo then belongs to the session, because other people's edits
+    /// move the text that the standard undo would write back to.
+    weak var session: CoWritingSession? {
+        didSet {
+            undoManager?.removeAllActions(withTarget: self)
+            undoManager?.removeAllActions(withTarget: storage)
+            allowsUndo = session == nil
+        }
+    }
+
+    private func recordUndo(_ action: @escaping (PageTextView) -> Void) {
+        guard session == nil else { return }
+        undoManager?.registerUndo(withTarget: self, handler: action)
+    }
+
+    @objc func undo(_ sender: Any?) { if let session { session.undo() } else { undoManager?.undo() } }
+    @objc func redo(_ sender: Any?) { if let session { session.redo() } else { undoManager?.redo() } }
+
+    private lazy var popup = SuggestionPopup { [weak self] in self?.pick($0, thenReturn: true) }
+    private var pageContainer: PageContainer { textContainer as! PageContainer }
+    private var storage: NSTextStorage { textStorage! }
+    private var string_: NSString { storage.string as NSString }
+
+    // MARK: Setup
+
+    static func make() -> PageTextView {
+        let storage = NSTextStorage(string: "\n", attributes: Styling.attributes(ParagraphMeta(.sceneHeading)))
+        let layout = NSLayoutManager()
+        let container = PageContainer(size: NSSize(width: Paper.letter.width, height: 10_000_000))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        let view = PageTextView(frame: NSRect(x: 0, y: 0, width: 668, height: 836), textContainer: container)
+        view.retainedStorage = storage
+        view.setUp()
+        return view
+    }
+
+    private var retainedStorage: NSTextStorage?
+
+    private func setUp() {
+        storage.delegate = self
+        layoutManager!.delegate = self
+        layoutManager!.usesFontLeading = false
+        textContainerInset = NSSize(width: SheetGeometry.side, height: SheetGeometry.gap)
+        isVerticallyResizable = false
+        isHorizontallyResizable = false
+        autoresizingMask = []
+        minSize = .zero
+        drawsBackground = true
+        backgroundColor = Styling.desk
+        insertionPointColor = .controlAccentColor
+        isRichText = true
+        importsGraphics = false
+        allowsUndo = true
+        usesFontPanel = false
+        usesRuler = false
+        usesFindBar = true
+        isIncrementalSearchingEnabled = true
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        isAutomaticTextCompletionEnabled = false
+        inlinePredictionType = .no
+        smartInsertDeleteEnabled = false
+        isContinuousSpellCheckingEnabled = UserDefaults.standard.object(forKey: "spelling") as? Bool ?? true
+        setAccessibilityLabel("Script")
+        repaginate(force: true)
+    }
+
+    override func toggleContinuousSpellChecking(_ sender: Any?) {
+        super.toggleContinuousSpellChecking(sender)
+        UserDefaults.standard.set(isContinuousSpellCheckingEnabled, forKey: "spelling")
+    }
+
+    func load(_ elements: [Element]) {
+        let list = elements.isEmpty ? [Element(.sceneHeading, "")] : elements
+        let text = Styling.attributed(list)
+        text.append(NSAttributedString(string: "\n", attributes: Styling.attributes(ParagraphMeta(list.last!))))
+        storage.setAttributedString(text)
+        edited = nil
+        undoManager?.removeAllActions(withTarget: storage)
+        repaginate(force: true)
+        setSelectedRange(NSRange(location: 0, length: 0))
+        onContentChange?()
+    }
+
+    // MARK: Paragraph lookup
+
+    private func paragraph(at location: Int) -> NSRange {
+        string_.paragraphRange(for: NSRange(location: min(location, storage.length - 1), length: 0))
+    }
+
+    /// The paragraph without its line ending.
+    private func content(at location: Int) -> NSRange {
+        var r = paragraph(at: location)
+        if r.length > 0 { r.length -= 1 }
+        return r
+    }
+
+    private func meta(at location: Int) -> ParagraphMeta { Styling.meta(storage, at: paragraph(at: location).location) }
+
+    var currentKind: ElementKind { meta(at: selectedRange().location).kind }
+
+    func elementIndex(at location: Int) -> Int {
+        var low = 0, high = starts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if starts[mid] <= location { low = mid + 1 } else { high = mid }
+        }
+        return max(0, low - 1)
+    }
+
+    var currentElement: Int { elementIndex(at: selectedRange().location) }
+
+    // MARK: Pages
+
+    func repaginate(force: Bool = false) {
+        (elements, starts) = Styling.elements(storage)
+        let result = Paginator(paper: paper, mode: .editor).paginate(elements)
+        pagination = result
+        let bands = geometry.bands(result.pages)
+        var tops: Set<Int> = []
+        for page in result.pages {
+            if let line = page.lines.lazy.compactMap({ $0 }).first(where: { !$0.isGenerated }), line.offset == 0 {
+                tops.insert(starts[line.element])
+            }
+        }
+
+        if force || bands != pageContainer.bands || tops != pageStarts {
+            // Lay out again from the first page whose edges moved.
+            var from = 0
+            if !force {
+                let old = pageContainer.bands
+                let same = zip(old, bands).prefix { $0 == $1 }.count
+                let page = max(0, min(same, result.pages.count) - 2)
+                if let line = result.pages[page].lines.lazy.compactMap({ $0 }).first { from = starts[line.element] }
+            }
+            pageContainer.bands = bands
+            pageStarts = tops
+            let range = NSRange(location: from, length: storage.length - from)
+            layoutManager!.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
+        }
+        let size = NSSize(width: geometry.viewWidth, height: geometry.height(pages: result.pages.count))
+        if frame.size != size {
+            pageContainer.size.width = paper.width
+            setFrameSize(size)
+        }
+        needsDisplay = true
+    }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, paragraphSpacingBeforeGlyphAt glyphIndex: Int,
+                       withProposedLineFragmentRect rect: NSRect) -> CGFloat {
+        let at = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        guard at < storage.length, !pageStarts.contains(at) else { return 0 }
+        let kind = Styling.meta(storage, at: at).kind
+        var lines = Metrics.of(kind).before
+        if kind == .lyrics, at > 0 {
+            let above = meta(at: at - 1).kind
+            if !above.continuesSpeech, above != .character { lines = 1 }
+        }
+        return CGFloat(lines) * Metrics.lineHeight
+    }
+
+    /// Distance from the top of the view to the line where an element starts.
+    func offset(ofElement index: Int) -> CGFloat {
+        for (p, page) in pagination.pages.enumerated() {
+            for (row, line) in page.lines.enumerated() {
+                if let line, !line.isGenerated, line.element == index {
+                    return geometry.y(page: p, row: row) + SheetGeometry.gap
+                }
+            }
+        }
+        return 0
+    }
+
+    /// The first element that starts at or below a height, and where it starts.
+    private func firstVisible(below height: CGFloat) -> (element: Int, y: CGFloat)? {
+        for p in max(0, Int((height - SheetGeometry.gap) / geometry.stride))..<max(pagination.pages.count, 1) where p < pagination.pages.count {
+            for (row, line) in pagination.pages[p].lines.enumerated() {
+                let y = geometry.y(page: p, row: row) + SheetGeometry.gap
+                if y >= height, let line, !line.isGenerated, line.offset == 0 { return (line.element, y) }
+            }
+        }
+        return nil
+    }
+
+    func show(element index: Int) {
+        guard index < starts.count else { return }
+        layoutManager!.ensureLayout(forCharacterRange: NSRange(location: 0, length: starts[index] + 1))
+        setSelectedRange(NSRange(location: NSMaxRange(content(at: starts[index])), length: 0))
+        guard let clip = enclosingScrollView?.contentView else { return }
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: NSPoint(x: clip.bounds.minX, y: offset(ofElement: index) - 60), size: clip.bounds.size)).origin)
+        enclosingScrollView?.reflectScrolledClipView(clip)
+        window?.makeFirstResponder(self)
+    }
+
+    var currentPage: Int {
+        let index = currentElement
+        let offset = selectedRange().location - (starts.isEmpty ? 0 : starts[index])
+        var found = index < pagination.pageOfElement.count ? pagination.pageOfElement[index] : 0
+        while found + 1 < pagination.pages.count,
+              let first = pagination.pages[found + 1].lines.lazy.compactMap({ $0 }).first(where: { !$0.isGenerated }),
+              first.element == index, first.offset <= offset { found += 1 }
+        return found
+    }
+
+    // MARK: Drawing
+
+    override func drawBackground(in rect: NSRect) {
+        Styling.desk.setFill()
+        rect.fill()
+        let small = Styling.attributes(ParagraphMeta(.action)).merging([.foregroundColor: Styling.faint]) { $1 }
+        for (p, page) in pagination.pages.enumerated() {
+            let sheet = geometry.sheet(p)
+            guard sheet.insetBy(dx: -2, dy: -2).intersects(rect) else { continue }
+            Styling.paper.setFill()
+            sheet.fill()
+            Styling.paperEdge.setFill()
+            sheet.insetBy(dx: -0.5, dy: -0.5).frame(withWidth: 0.5)
+
+            func write(_ s: String, x: CGFloat, y: CGFloat) {
+                (s as NSString).draw(at: NSPoint(x: sheet.minX + x, y: y), withAttributes: small)
+            }
+            if p > 0 {
+                let label = "\(p + 1)."
+                write(label, x: 540 - CGFloat(label.count) * 7.2, y: sheet.minY + 36)
+            }
+            for (row, line) in page.lines.enumerated() {
+                guard let line else { continue }
+                let y = geometry.y(page: p, row: row) + SheetGeometry.gap
+                if line.isGenerated {
+                    write(line.text, x: line.segments[0].x, y: y)
+                    continue
+                }
+                if let number = line.sceneNumber {
+                    write(number, x: 54, y: y)
+                    write(number, x: 547, y: y)
+                }
+                guard line.element < elements.count else { continue }
+                switch elements[line.element].kind {
+                case .note:
+                    Styling.noteFill.setFill()
+                    NSRect(x: sheet.minX + 100, y: y, width: 448, height: 12).fill()
+                case .pageBreak:
+                    Styling.faint.withAlphaComponent(0.5).setFill()
+                    NSRect(x: sheet.minX + 108, y: y + 6, width: 170, height: 0.5).fill()
+                    NSRect(x: sheet.minX + 370, y: y + 6, width: 170, height: 0.5).fill()
+                    write("PAGE BREAK", x: 288, y: y)
+                case .character where elements[line.element].dual:
+                    write("⇄", x: 236, y: y)
+                default: break
+                }
+            }
+        }
+        drawCurrentLine()
+    }
+
+    /// Faint words on an empty line that say what goes there.
+    static func prompt(for kind: ElementKind) -> String {
+        switch kind {
+        case .sceneHeading: return "INT. or EXT., then the place and time"
+        case .action: return "What happens? Press Tab for a character"
+        case .character: return "Who is speaking?"
+        case .dialogue: return "What do they say?"
+        case .transition: return "CUT TO:"
+        case .shot: return "CLOSE ON"
+        case .centered: return "Centered text"
+        case .lyrics: return "Lyrics"
+        case .section: return "Name of the act or sequence"
+        case .synopsis: return "What this scene is about"
+        case .note: return "A note only you will see"
+        case .omitted: return "Text to leave out"
+        case .parenthetical, .pageBreak: return ""
+        }
+    }
+
+    private static let chipFont = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+
+    /// The label in the left margin that names the current line. Clicking it changes the element.
+    private var chip: (rect: NSRect, title: String)? {
+        let index = currentElement
+        guard index < elements.count, elements[index].sceneNumber == nil else { return nil }
+        let title = elements[index].kind.title
+        let size = (title as NSString).size(withAttributes: [.font: Self.chipFont])
+        let y = offset(ofElement: index)
+        return (NSRect(x: SheetGeometry.side + 94 - size.width - 8, y: y - 1, width: size.width + 8, height: 14), title)
+    }
+
+    private func drawCurrentLine() {
+        let index = currentElement
+        if let chip {
+            NSColor.controlAccentColor.withAlphaComponent(0.13).setFill()
+            NSBezierPath(roundedRect: chip.rect, xRadius: 4, yRadius: 4).fill()
+            (chip.title as NSString).draw(at: NSPoint(x: chip.rect.minX + 4, y: chip.rect.minY + 1),
+                                          withAttributes: [.font: Self.chipFont, .foregroundColor: Styling.outline])
+        }
+        guard index < elements.count, elements[index].text.isEmpty, !hasMarkedText() else { return }
+        let kind = elements[index].kind, m = Metrics.of(kind), text = Self.prompt(for: kind)
+        let slack = Double(m.width - text.count) * Metrics.charWidth
+        let x = m.left + (m.align == .left ? 0 : m.align == .right ? slack : slack / 2)
+        (text as NSString).draw(at: NSPoint(x: SheetGeometry.side + x, y: offset(ofElement: index) - 2),
+                                withAttributes: [.font: Styling.font([]), .foregroundColor: Styling.faint.withAlphaComponent(0.75)])
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let chip, chip.rect.insetBy(dx: -3, dy: -3).contains(point) {
+            let menu = NSMenu()
+            for (n, kind) in (MainMenu.writingKinds + MainMenu.otherKinds).enumerated() {
+                if n == MainMenu.writingKinds.count { menu.addItem(.separator()) }
+                let item = NSMenuItem(title: kind.title, action: #selector(setElement(_:)), keyEquivalent: n < MainMenu.writingKinds.count ? "\(n + 1)" : "")
+                item.representedObject = kind.rawValue
+                item.target = self
+                menu.addItem(item)
+            }
+            menu.popUp(positioning: nil, at: NSPoint(x: chip.rect.minX, y: chip.rect.maxY + 2), in: self)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    // MARK: Keeping paragraphs whole
+
+    /// Text edited since paragraphs were last made uniform.
+    private var edited: NSRange?
+
+    func textStorage(_ storage: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions,
+                     range editedRange: NSRange, changeInLength delta: Int) {
+        guard mask.contains(.editedCharacters) else { return }
+        edited = edited.map { NSUnionRange($0, editedRange) } ?? editedRange
+        // Dictation, input methods and other outside changes may never call didChangeText.
+        DispatchQueue.main.async { [weak self] in
+            if let self, self.edited != nil { self.contentChanged() }
+        }
+    }
+
+    /// The script as it is right now, for saving and exporting.
+    func currentElements() -> [Element] {
+        if edited != nil { contentChanged() }
+        return elements
+    }
+
+    // Text from accessibility clients goes through the same rules as typing.
+    override func setAccessibilitySelectedText(_ text: String?) {
+        guard let text else { return }
+        if text == "\n" || text == "\r" {
+            insertNewline(nil)
+        } else if text == "\t" {
+            insertTab(nil)
+        } else if text.contains(where: \.isNewline) {
+            insertPlain(text)
+        } else if text.isEmpty {
+            if selectedRange().length > 0 { delete(nil) }
+        } else {
+            insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+    }
+
+    override func setAccessibilityValue(_ value: Any?) {
+        guard let text = (value as? NSAttributedString)?.string ?? value as? String else { return }
+        selectAll(nil)
+        setAccessibilitySelectedText(text)
+    }
+
+    /// Gives each edited paragraph the type of its first character. This waits until the edit is
+    /// over, because changing attributes during one makes the text view misplace the insertion point.
+    private func unifyParagraphs() {
+        guard let range = edited, storage.length > 0 else { return }
+        edited = nil
+        let from = min(range.location, storage.length - 1)
+        let all = string_.paragraphRange(for: NSRange(location: from, length: min(NSMaxRange(range), storage.length) - from))
+        storage.beginEditing()
+        var at = all.location
+        while at < NSMaxRange(all) {
+            let p = paragraph(at: at)
+            let meta = Styling.meta(storage, at: p.location)
+            var uniform = NSRange()
+            let found = storage.attribute(.paragraphMeta, at: p.location, longestEffectiveRange: &uniform, in: p) as? ParagraphMeta
+            if found == nil || uniform != p { storage.addAttributes(Styling.paragraph(meta), range: p) }
+            at = NSMaxRange(p)
+        }
+        storage.enumerateAttribute(.font, in: all) { value, r, _ in
+            let font = value as? NSFont
+            if font?.familyName != Styling.font([]).familyName {
+                storage.addAttribute(.font, value: Styling.font(font.map { Styling.style(of: [.font: $0]) } ?? []), range: r)
+            }
+        }
+        storage.endEditing()
+    }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        let end = max(0, storage.length - 1)
+        let clamped = ranges.map { value -> NSValue in
+            let r = value.rangeValue
+            let start = min(r.location, end)
+            return NSValue(range: NSRange(location: start, length: min(NSMaxRange(r), end) - start))
+        }
+        super.setSelectedRanges(clamped, affinity: affinity, stillSelecting: stillSelecting)
+        if !stillSelecting {
+            fixTypingAttributes()
+            popupIfMoved()
+            needsDisplay = true
+            onSelectionChange?()
+            session?.textChanged()
+        }
+    }
+
+    private func fixTypingAttributes() {
+        guard storage.length > 0 else { return }
+        typingAttributes = Styling.attributes(meta(at: selectedRange().location), Styling.style(of: typingAttributes))
+    }
+
+    override func shouldChangeText(inRanges ranges: [NSValue], replacementStrings: [String]?) -> Bool {
+        for value in ranges where NSMaxRange(value.rangeValue) > storage.length - 1 && value.rangeValue.length > 0 && replacementStrings != nil {
+            return false // the closing "\n" stays
+        }
+        // Joining or splitting paragraphs overwrites the element type of the text after the edit.
+        // Undo puts the text back first and then, from this, the type.
+        if let strings = replacementStrings, let undo = undoManager, !undo.isUndoing, !undo.isRedoing, undo.isUndoRegistrationEnabled {
+            for (value, text) in zip(ranges, strings) {
+                let r = value.rangeValue
+                if text.contains("\n") || string_.substring(with: r).contains("\n") {
+                    let end = NSMaxRange(r), old = meta(at: end)
+                    breakUndoCoalescing()
+                    recordUndo { $0.apply(old, at: end) }
+                }
+            }
+        }
+        return super.shouldChangeText(inRanges: ranges, replacementStrings: replacementStrings)
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        contentChanged()
+    }
+
+    private func contentChanged() {
+        let before = pageContainer.bands
+        unifyParagraphs()
+        repaginate()
+        fixTypingAttributes()
+        if before != pageContainer.bands, window?.firstResponder === self { scrollRangeToVisible(selectedRange()) }
+        onContentChange?()
+        session?.showCarets()
+        session?.textChanged()
+    }
+
+    // MARK: Writing together
+
+    /// Puts someone else's edit into the text, leaving this person's place and view undisturbed.
+    func apply(_ delta: Delta, result: LinearDoc) {
+        let selection = selectedRange()
+        let from = delta.map(selection.location, stayBefore: true)
+        let to = selection.length == 0 ? from : max(from, delta.map(NSMaxRange(selection), stayBefore: true))
+        popupCaret = delta.map(popupCaret, stayBefore: true)
+
+        // Remember the paragraph at the top of the window, to keep it there.
+        let clip = enclosingScrollView?.contentView
+        var anchor: (location: Int, distance: CGFloat)?
+        if let clip, let top = firstVisible(below: clip.bounds.minY), top.element < starts.count {
+            anchor = (delta.map(starts[top.element]), clip.bounds.minY - top.y)
+        }
+
+        let blank = ParagraphMeta(.action)
+        storage.beginEditing()
+        var at = 0
+        for step in delta.steps {
+            switch step {
+            case .keep(let n, let style, _):
+                if let style {
+                    let attributes = Styling.attributes(blank, TextStyle(rawValue: Int(style)))
+                    let range = NSRange(location: at, length: n)
+                    storage.addAttribute(.font, value: attributes[.font]!, range: range)
+                    if let line = attributes[.underlineStyle] { storage.addAttribute(.underlineStyle, value: line, range: range) }
+                    else { storage.removeAttribute(.underlineStyle, range: range) }
+                }
+                at += n
+            case .drop(let n): storage.deleteCharacters(in: NSRange(location: at, length: n))
+            case .text(let s, let style):
+                storage.insert(NSAttributedString(string: s, attributes: Styling.attributes(blank, TextStyle(rawValue: Int(style)))), at: at)
+                at += s.utf16.count
+            case .line:
+                storage.insert(NSAttributedString(string: "\n", attributes: Styling.attributes(blank)), at: at)
+                at += 1
+            }
+        }
+        storage.endEditing()
+
+        // Give each paragraph the type its line ending says it has.
+        let touched = edited
+        storage.beginEditing()
+        var start = 0
+        for line in result.lines {
+            let p = paragraph(at: start)
+            let isTouched = touched.map { NSMaxRange($0) >= p.location && $0.location <= NSMaxRange(p) } ?? false
+            if isTouched || LineMeta(Styling.meta(storage, at: p.location)) != line {
+                storage.addAttributes(Styling.paragraph(ParagraphMeta(line)), range: p)
+            }
+            start = NSMaxRange(p)
+        }
+        storage.endEditing()
+        edited = nil
+        repaginate()
+        setSelectedRange(NSRange(location: from, length: to - from))
+
+        if let clip, let anchor {
+            let y = offset(ofElement: elementIndex(at: anchor.location)) + anchor.distance
+            if abs(y - clip.bounds.minY) > 0.5 {
+                clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+                enclosingScrollView?.reflectScrolledClipView(clip)
+            }
+        }
+        onContentChange?()
+    }
+
+    private var caretViews: [Int: CaretFlag] = [:]
+
+    func showCarets(_ list: [(person: Person, at: Int)]) {
+        for (id, view) in caretViews where !list.contains(where: { $0.person.id == id }) {
+            view.removeFromSuperview()
+            caretViews[id] = nil
+        }
+        for (person, at) in list {
+            let view = caretViews[person.id] ?? CaretFlag()
+            if view.superview == nil { addSubview(view); caretViews[person.id] = view }
+            view.show(person, at: caretPoint(min(at, storage.length - 1)))
+        }
+    }
+
+    private func caretPoint(_ location: Int) -> NSPoint {
+        let glyph = layoutManager!.glyphIndexForCharacter(at: location)
+        let line = layoutManager!.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let x = line.minX + layoutManager!.location(forGlyphAt: glyph).x
+        return NSPoint(x: x + textContainerOrigin.x, y: line.maxY - Metrics.lineHeight + textContainerOrigin.y)
+    }
+
+    /// Changes a paragraph's type, with undo.
+    private func apply(_ new: ParagraphMeta, at location: Int) {
+        let range = paragraph(at: location)
+        let old = Styling.meta(storage, at: range.location)
+        guard old != new else { return }
+        breakUndoCoalescing()
+        recordUndo { $0.apply(old, at: location) }
+        storage.addAttributes(Styling.paragraph(new), range: range)
+        contentChanged()
+        onSelectionChange?()
+    }
+
+    @discardableResult
+    private func replace(_ range: NSRange, with text: NSAttributedString) -> Bool {
+        guard shouldChangeText(in: range, replacementString: text.string) else { return false }
+        storage.replaceCharacters(in: range, with: text)
+        didChangeText()
+        return true
+    }
+
+    // MARK: Element types
+
+    func setKind(_ kind: ElementKind, at location: Int, depth: Int = 1) {
+        let old = meta(at: location)
+        let range = content(at: location)
+        let text = string_.substring(with: range)
+        var original: String?
+        var changed: NSAttributedString?
+        let runs = Styling.runs(storage, range)
+
+        if kind.isUppercase {
+            original = old.original
+            if text != text.uppercased() {
+                original = text
+                changed = Styling.attributed(runs.map { Run($0.text.uppercased(), $0.style) }, old)
+            }
+        } else if let typed = old.original, typed.uppercased() == text, runs.count == 1 {
+            changed = Styling.attributed([Run(typed, runs[0].style)], old)
+        }
+        if kind == .parenthetical, !text.hasPrefix("(") {
+            let inner = NSMutableAttributedString(attributedString: changed ?? storage.attributedSubstring(from: range))
+            inner.insert(NSAttributedString(string: "(", attributes: Styling.attributes(old)), at: 0)
+            inner.append(NSAttributedString(string: ")", attributes: Styling.attributes(old)))
+            changed = inner
+        } else if old.kind == .parenthetical, kind != .parenthetical, text.hasPrefix("("), text.hasSuffix(")"), text.count >= 2 {
+            let inner = NSMutableAttributedString(attributedString: changed ?? storage.attributedSubstring(from: range))
+            inner.deleteCharacters(in: NSRange(location: inner.length - 1, length: 1))
+            inner.deleteCharacters(in: NSRange(location: 0, length: 1))
+            changed = inner
+        }
+
+        let caret = selectedRange()
+        if let changed {
+            replace(range, with: changed)
+            var shift = 0
+            if kind == .parenthetical { shift = 1 } else if old.kind == .parenthetical { shift = -1 }
+            if NSLocationInRange(caret.location, NSRange(location: range.location, length: range.length + 1)) {
+                let end = range.location + changed.length - (kind == .parenthetical ? 1 : 0)
+                setSelectedRange(NSRange(location: max(range.location, min(caret.location + shift, end)), length: 0))
+            }
+        }
+        apply(ParagraphMeta(kind, dual: old.dual, sceneNumber: old.sceneNumber, depth: depth, original: original), at: range.location)
+        fixTypingAttributes()
+    }
+
+    @objc func setElement(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let kind = ElementKind(rawValue: raw) else { return }
+        setKindOfSelection(kind)
+    }
+
+    func setKindOfSelection(_ kind: ElementKind) {
+        let selection = selectedRange()
+        let first = elementIndex(at: selection.location)
+        let last = elementIndex(at: max(selection.location, NSMaxRange(selection) - 1))
+        undoManager?.beginUndoGrouping()
+        for index in (first...max(first, last)).reversed() { setKind(kind, at: starts[index]) }
+        undoManager?.endUndoGrouping()
+        undoManager?.setActionName("Change to \(kind.title)")
+        updatePopup(opening: true)
+    }
+
+    @objc func toggleDualDialogue(_ sender: Any?) {
+        var index = currentElement
+        while index > 0, elements[index].kind.continuesSpeech { index -= 1 }
+        guard elements[index].kind == .character else { NSSound.beep(); return }
+        apply(ParagraphMeta(.character, dual: !elements[index].dual), at: starts[index])
+    }
+
+    @objc func numberScenes(_ sender: Any?) {
+        var n = 0
+        undoManager?.beginUndoGrouping()
+        for (i, e) in elements.enumerated() where e.kind == .sceneHeading {
+            n += 1
+            apply(ParagraphMeta(.sceneHeading, sceneNumber: "\(n)", original: meta(at: starts[i]).original), at: starts[i])
+        }
+        undoManager?.endUndoGrouping()
+        undoManager?.setActionName("Number Scenes")
+    }
+
+    @objc func removeSceneNumbers(_ sender: Any?) {
+        undoManager?.beginUndoGrouping()
+        for (i, e) in elements.enumerated() where e.sceneNumber != nil {
+            apply(ParagraphMeta(.sceneHeading, original: meta(at: starts[i]).original), at: starts[i])
+        }
+        undoManager?.endUndoGrouping()
+        undoManager?.setActionName("Remove Scene Numbers")
+    }
+
+    // MARK: Typing
+
+    override func insertText(_ value: Any, replacementRange: NSRange) {
+        var text = (value as? NSAttributedString)?.string ?? value as? String ?? ""
+        for mark in ["\r", "\u{2029}", "\u{85}"] where text.contains(mark) { text = text.replacingOccurrences(of: mark, with: "\n") }
+        let kind = currentKind
+        if kind == .pageBreak { setKind(.action, at: selectedRange().location) }
+
+        if text == "(", kind == .dialogue, content(at: selectedRange().location).length == 0 {
+            setKind(.parenthetical, at: selectedRange().location)
+            return
+        }
+        if text == ")", kind == .parenthetical, selectedRange().length == 0, selectedRange().location < storage.length,
+           string_.character(at: selectedRange().location) == 41 {
+            setSelectedRange(NSRange(location: selectedRange().location + 1, length: 0))
+            return
+        }
+        fixTypingAttributes()
+        super.insertText(kind.isUppercase ? text.uppercased() : text, replacementRange: replacementRange)
+        if kind == .action { detectElement(after: text) }
+        updatePopup()
+    }
+
+    private static let typedHeading = try! NSRegularExpression(
+        pattern: #"^((INT|EXT|EST)\.|(INT\.?/EXT\.?|EXT\.?/INT\.?|I\.?/E\.?) )$"#, options: .caseInsensitive)
+
+    /// Turns action into a scene heading or transition as soon as it reads like one.
+    private func detectElement(after typed: String) {
+        let range = content(at: selectedRange().location)
+        let text = string_.substring(with: range)
+        // A whole phrase can arrive at once from dictation or paste.
+        if typed.count > 4, text == typed, Fountain.isSceneHeading(text) {
+            setKind(.sceneHeading, at: range.location)
+            return
+        }
+        guard typed == "." || typed == " " || typed == ":" else { return }
+        if Self.typedHeading.firstMatch(in: text, range: NSRange(location: 0, length: range.length)) != nil {
+            setKind(.sceneHeading, at: range.location)
+        } else if text.hasSuffix(" TO:"), text == text.uppercased(), text.count < 40 {
+            setKind(.transition, at: range.location)
+        }
+    }
+
+    private func typeRaw(_ s: String) {
+        fixTypingAttributes()
+        super.insertText(s, replacementRange: selectedRange())
+    }
+
+    static func afterReturn(_ kind: ElementKind) -> ElementKind {
+        switch kind {
+        case .character, .parenthetical: return .dialogue
+        case .transition: return .sceneHeading
+        case .section: return .sceneHeading
+        case .lyrics: return .lyrics
+        default: return .action
+        }
+    }
+
+    static func afterTab(_ kind: ElementKind) -> ElementKind {
+        switch kind {
+        case .sceneHeading: return .action
+        case .action: return .character
+        case .character, .dialogue: return .parenthetical
+        case .parenthetical: return .dialogue
+        case .transition: return .sceneHeading
+        default: return .action
+        }
+    }
+
+    /// Order in which Tab changes an empty line.
+    private static let cycle: [ElementKind] = [.action, .character, .transition, .sceneHeading]
+
+    override func insertNewline(_ sender: Any?) {
+        if popup.isVisible { pick(popup.selection, thenReturn: true); return }
+        let selection = selectedRange()
+        if selection.length > 0 { super.deleteBackward(nil) }
+        let caret = selectedRange().location
+        let range = content(at: caret)
+        let kind = meta(at: caret).kind
+        let text = string_.substring(with: range)
+
+        if text.isEmpty || (kind == .parenthetical && text == "()") {
+            // Return on an empty line steps out to the next likely element instead of adding a gap.
+            if text == "()" {
+                replace(range, with: NSAttributedString())
+                setKind(.dialogue, at: range.location)
+            } else {
+                askWhatNext(kind == .action ? .sceneHeading : .action)
+            }
+            return
+        }
+        if kind == .parenthetical, caret == NSMaxRange(range) - 1, text.hasSuffix(")") {
+            setSelectedRange(NSRange(location: caret + 1, length: 0))
+        }
+        let at = selectedRange().location
+        undoManager?.beginUndoGrouping()
+        typeRaw("\n")
+        if at == range.location {
+            apply(ParagraphMeta(.action), at: at)
+        } else if at == NSMaxRange(range) {
+            apply(ParagraphMeta(Self.afterReturn(kind)), at: at + 1)
+        } else {
+            apply(ParagraphMeta(kind), at: at + 1)
+        }
+        undoManager?.endUndoGrouping()
+        fixTypingAttributes()
+        updatePopup(opening: true)
+    }
+
+    private var choosingKind: Bool {
+        if case .kind? = choices.first { return true }
+        return false
+    }
+
+    override func insertTab(_ sender: Any?) {
+        if popup.isVisible, !choosingKind { pick(popup.selection, thenReturn: false); return }
+        hidePopup()
+        tab(forward: true)
+    }
+
+    override func insertBacktab(_ sender: Any?) { tab(forward: false) }
+
+    private func tab(forward: Bool) {
+        let caret = selectedRange().location
+        let range = content(at: caret)
+        let kind = currentKind
+        let text = string_.substring(with: range)
+        if forward, selectedRange().length == 0, range.length > 0, text != "()",
+           caret == NSMaxRange(range) || (kind == .parenthetical && caret == NSMaxRange(range) - 1) {
+            // At the end of a line, Tab starts the next element.
+            setSelectedRange(NSRange(location: NSMaxRange(range), length: 0))
+            undoManager?.beginUndoGrouping()
+            typeRaw("\n")
+            let next = Self.afterTab(kind)
+            apply(ParagraphMeta(next == .parenthetical ? .dialogue : next), at: NSMaxRange(range) + 1)
+            if next == .parenthetical { setKind(.parenthetical, at: NSMaxRange(range) + 1) }
+            undoManager?.endUndoGrouping()
+            fixTypingAttributes()
+            updatePopup(opening: true)
+            return
+        }
+        if kind == .dialogue || kind == .parenthetical {
+            setKind(kind == .dialogue ? .parenthetical : .dialogue, at: caret)
+        } else {
+            let i = Self.cycle.firstIndex(of: kind) ?? 0
+            setKind(Self.cycle[(i + (forward ? 1 : Self.cycle.count - 1)) % Self.cycle.count], at: caret)
+        }
+        updatePopup(opening: true)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        // Shift-Return breaks the line without starting a new element.
+        if event.keyCode == 36, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .shift, !hasMarkedText() {
+            typeRaw("\u{2028}")
+            hidePopup()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        let r = selectedRange()
+        if r.length == 0, currentKind == .parenthetical, r.location > 0, string_.substring(with: content(at: r.location)) == "()" {
+            setKind(.dialogue, at: r.location)
+            return
+        }
+        super.deleteBackward(sender)
+        updatePopup()
+    }
+
+    // MARK: Bold, italic, underline
+
+    @objc func toggleBold(_ sender: Any?) { toggle(.bold) }
+    @objc func toggleItalic(_ sender: Any?) { toggle(.italic) }
+    @objc func toggleUnderline(_ sender: Any?) { toggle(.underline) }
+
+    private func toggle(_ style: TextStyle) {
+        let range = selectedRange()
+        guard range.length > 0 else {
+            var s = Styling.style(of: typingAttributes)
+            s.formSymmetricDifference(style)
+            typingAttributes = Styling.attributes(meta(at: range.location), s)
+            onSelectionChange?()
+            return
+        }
+        var everywhere = true
+        storage.enumerateAttributes(in: range) { a, _, _ in if !Styling.style(of: a).contains(style) { everywhere = false } }
+        guard shouldChangeText(in: range, replacementString: nil) else { return }
+        storage.beginEditing()
+        storage.enumerateAttributes(in: range) { a, r, _ in
+            var s = Styling.style(of: a)
+            if everywhere { s.remove(style) } else { s.insert(style) }
+            storage.addAttribute(.font, value: Styling.font(s), range: r)
+            if s.contains(.underline) {
+                storage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: r)
+            } else {
+                storage.removeAttribute(.underlineStyle, range: r)
+            }
+        }
+        storage.endEditing()
+        didChangeText()
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if let menu = item as? NSMenuItem {
+            switch item.action {
+            case #selector(setElement(_:)):
+                menu.state = menu.representedObject as? String == currentKind.rawValue ? .on : .off
+                return true
+            case #selector(toggleBold(_:)), #selector(toggleItalic(_:)), #selector(toggleUnderline(_:)):
+                let r = selectedRange()
+                let a = r.length > 0 ? storage.attributes(at: r.location, effectiveRange: nil) : typingAttributes
+                let style: TextStyle = item.action == #selector(toggleBold(_:)) ? .bold : item.action == #selector(toggleItalic(_:)) ? .italic : .underline
+                menu.state = Styling.style(of: a).contains(style) ? .on : .off
+                return true
+            case #selector(undo(_:)):
+                menu.title = session == nil ? undoManager?.undoMenuItemTitle ?? "Undo" : "Undo"
+                return session?.canUndo ?? undoManager?.canUndo ?? false
+            case #selector(redo(_:)):
+                menu.title = session == nil ? undoManager?.redoMenuItemTitle ?? "Redo" : "Redo"
+                return session?.canRedo ?? undoManager?.canRedo ?? false
+            case #selector(removeSceneNumbers(_:)): return elements.contains { $0.sceneNumber != nil }
+            case #selector(paste(_:)):
+                return NSPasteboard.general.availableType(from: [Self.elementsType, .string]) != nil
+            default: break
+            }
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    // MARK: Copy and paste
+
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [.string] }
+
+    private struct Clipping: Codable {
+        var elements: [Element]
+        var wholeParagraphs: Bool
+    }
+
+    override func copy(_ sender: Any?) {
+        let range = selectedRange()
+        guard range.length > 0 else { NSSound.beep(); return }
+        let text = string_.substring(with: range)
+        let clip = Clipping(elements: Styling.elements(storage, in: range).elements, wholeParagraphs: text.contains("\n"))
+        let board = NSPasteboard.general
+        board.clearContents()
+        if let data = try? JSONEncoder().encode(clip) { board.setData(data, forType: Self.elementsType) }
+        board.setString(clip.wholeParagraphs ? Fountain.write(elements: clip.elements)
+            : text.replacingOccurrences(of: "\u{2028}", with: "\n"), forType: .string)
+    }
+
+    override func cut(_ sender: Any?) {
+        guard selectedRange().length > 0 else { NSSound.beep(); return }
+        copy(sender)
+        delete(sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        let board = NSPasteboard.general
+        if let data = board.data(forType: Self.elementsType), let clip = try? JSONDecoder().decode(Clipping.self, from: data) {
+            insert(clip.elements, inline: !clip.wholeParagraphs)
+        } else if let text = board.string(forType: .string) {
+            insertPlain(text)
+        }
+    }
+
+    override func pasteAsPlainText(_ sender: Any?) {
+        if let text = NSPasteboard.general.string(forType: .string) { insertPlain(text) }
+    }
+
+    func insertPlain(_ text: String) {
+        let body = text.trimmingCharacters(in: .newlines)
+        if body.contains(where: \.isNewline) {
+            insert(Fountain.parseElements(body), inline: false)
+        } else {
+            insert([Element(.action, body)], inline: true)
+        }
+    }
+
+    private func insert(_ new: [Element], inline: Bool) {
+        guard !new.isEmpty else { return }
+        let range = selectedRange()
+        let here = meta(at: range.location)
+        let text: NSMutableAttributedString
+        if inline {
+            text = Styling.attributed(new[0].runs.map { Run(here.kind.isUppercase ? $0.text.uppercased() : $0.text, $0.style) }, here)
+        } else {
+            text = Styling.attributed(new)
+            // Keep pasted paragraphs separate from the text on either side.
+            if range.location > paragraph(at: range.location).location {
+                text.insert(NSAttributedString(string: "\n", attributes: Styling.attributes(here)), at: 0)
+            }
+            if string_.character(at: NSMaxRange(range)) != 10 {
+                text.append(NSAttributedString(string: "\n", attributes: Styling.attributes(ParagraphMeta(new.last!))))
+            }
+        }
+        breakUndoCoalescing()
+        if replace(range, with: text) {
+            // When the paste filled an empty paragraph, its old line ending still carries the old type.
+            setSelectedRange(NSRange(location: range.location + text.length, length: 0))
+            scrollRangeToVisible(selectedRange())
+            undoManager?.setActionName("Paste")
+        }
+        hidePopup()
+    }
+
+    // MARK: Outline edits
+
+    /// Reorders scenes. `order` lists indexes into `items`.
+    func reorder(_ items: [OutlineItem], order: [Int]) {
+        guard let first = items.first, order.count == items.count, order != Array(items.indices) else { return }
+        func range(_ e: Range<Int>) -> NSRange {
+            let from = starts[e.lowerBound]
+            let to = e.upperBound < starts.count ? starts[e.upperBound] : storage.length
+            return NSRange(location: from, length: to - from)
+        }
+        let text = NSMutableAttributedString()
+        for i in order { text.append(storage.attributedSubstring(from: range(items[i].elements))) }
+        text.deleteCharacters(in: NSRange(location: text.length - 1, length: 1)) // the last "\n" is already there
+        let from = starts[first.elements.lowerBound]
+        breakUndoCoalescing()
+        setSelectedRange(NSRange(location: from, length: 0))
+        replace(NSRange(location: from, length: storage.length - 1 - from), with: text)
+        undoManager?.setActionName("Move Scene")
+        setSelectedRange(NSRange(location: from, length: 0))
+    }
+
+    func setSynopsis(_ text: String, of item: OutlineItem) {
+        let text = text.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard text != item.synopsis, item.elements.lowerBound < elements.count else { return }
+        let head = item.elements.lowerBound
+        let old = elements[(head + 1)..<item.elements.upperBound].prefix { $0.kind == .synopsis }
+        let end = NSMaxRange(content(at: starts[head]))
+        let last = old.isEmpty ? end : NSMaxRange(content(at: starts[head + old.count]))
+        let new = NSMutableAttributedString()
+        if !text.isEmpty {
+            new.append(NSAttributedString(string: "\n", attributes: Styling.attributes(meta(at: end))))
+            new.append(NSAttributedString(string: text, attributes: Styling.attributes(ParagraphMeta(.synopsis))))
+        }
+        breakUndoCoalescing()
+        replace(NSRange(location: end, length: last - end), with: new)
+        undoManager?.setActionName("Edit Synopsis")
+    }
+
+    // MARK: Suggestions
+
+    private var popupCaret = -1
+
+    private enum Choice {
+        case text(SmartType.Suggestion)
+        case kind(ElementKind)
+    }
+    private var choices: [Choice] = []
+
+    /// `opening` is true when a line has just been started, which is when an empty line gets a prompt.
+    private func updatePopup(opening: Bool = false) {
+        let caret = selectedRange()
+        let range = content(at: caret.location)
+        guard UserDefaults.standard.object(forKey: "suggestions") as? Bool ?? true,
+              window?.firstResponder === self, caret.length == 0, caret.location == NSMaxRange(range), !hasMarkedText() else {
+            hidePopup()
+            return
+        }
+        let index = currentElement
+        let smart = SmartType(elements, skipping: index)
+        let found: [SmartType.Suggestion]
+        if range.length == 0 {
+            found = opening ? smart.openers(for: currentKind, speakers: smart.nextSpeakers(elements, before: index)) : []
+        } else {
+            found = smart.suggestions(for: currentKind, text: string_.substring(with: range))
+        }
+        show(found.map { ($0.label, "") }, found.map(Choice.text))
+    }
+
+    private func show(_ rows: [(String, String)], _ new: [Choice]) {
+        guard !new.isEmpty, let window else { hidePopup(); return }
+        choices = new
+        popupCaret = selectedRange().location
+        let anchor = firstRect(forCharacterRange: NSRange(location: popupCaret, length: 0), actualRange: nil)
+        popup.show(rows, at: anchor, in: window)
+    }
+
+    /// Return on an empty line asks what comes next. The likeliest answer is first.
+    private func askWhatNext(_ likely: ElementKind) {
+        guard UserDefaults.standard.object(forKey: "suggestions") as? Bool ?? true, window?.firstResponder === self else {
+            setKind(likely, at: selectedRange().location)
+            return
+        }
+        let kinds = [likely] + MainMenu.writingKinds.filter { $0 != likely }
+        show(kinds.map { ($0.title, "⌘\((MainMenu.writingKinds.firstIndex(of: $0) ?? 0) + 1)") }, kinds.map(Choice.kind))
+    }
+
+    private func pick(_ index: Int, thenReturn: Bool) {
+        guard choices.indices.contains(index) else { return }
+        switch choices[index] {
+        case .text(let suggestion): accept(suggestion, thenReturn: thenReturn)
+        case .kind(let kind):
+            hidePopup()
+            setKind(kind, at: selectedRange().location)
+            updatePopup(opening: true)
+        }
+    }
+
+    private func popupIfMoved() {
+        if popup.isVisible, selectedRange().location != popupCaret { hidePopup() }
+    }
+
+    func hidePopup() { popup.hide() }
+
+    private func accept(_ choice: SmartType.Suggestion, thenReturn: Bool) {
+        hidePopup()
+        let range = content(at: selectedRange().location)
+        breakUndoCoalescing()
+        replace(range, with: NSAttributedString(string: choice.text, attributes: Styling.attributes(meta(at: range.location))))
+        setSelectedRange(NSRange(location: range.location + (choice.text as NSString).length, length: 0))
+        if !choice.finishes { updatePopup() } else if thenReturn { insertNewline(nil) }
+        needsDisplay = true
+    }
+
+    override func moveDown(_ sender: Any?) { if popup.isVisible { popup.move(1) } else { super.moveDown(sender) } }
+    override func moveUp(_ sender: Any?) { if popup.isVisible { popup.move(-1) } else { super.moveUp(sender) } }
+    override func cancelOperation(_ sender: Any?) { hidePopup() }
+    override func complete(_ sender: Any?) { hidePopup() }
+
+    override func resignFirstResponder() -> Bool {
+        hidePopup()
+        return super.resignFirstResponder()
+    }
+}
