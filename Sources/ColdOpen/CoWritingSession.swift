@@ -16,9 +16,9 @@ struct Person: Codable, Equatable, Identifiable {
 private enum Message: Codable {
     static let version = 1
     /// `resume` is the last revision a returning guest has seen.
-    case hello(version: Int, name: String, id: Int?, resume: Int?)
-    case welcome(id: Int, title: String, page: TitlePage, doc: LinearDoc, revision: Int)
-    case caughtUp(edits: [SharedEdit], page: TitlePage)
+    case hello(version: Int, name: String, id: Int?, resume: Int?, key: String?)
+    case welcome(id: Int, title: String, page: TitlePage, doc: LinearDoc, revision: Int, owner: Bool?, name: String?)
+    case caughtUp(edits: [SharedEdit], page: TitlePage, title: String?)
     case submit(revision: Int, id: UUID, delta: Delta)
     case edit(SharedEdit)
     case page(TitlePage)
@@ -26,6 +26,12 @@ private enum Message: Codable {
     case people([Person])
     case refused(String)
     case goodbye
+    // Only from the website's server
+    case title(String)
+    /// The link was turned off, or the project isn't shared any more.
+    case gone(String)
+    /// This copy doesn't fit any more and has to start again from the server's.
+    case again
 }
 
 /// One shared script. The person who shares it is the host, and their copy sets the order of edits.
@@ -33,9 +39,12 @@ private enum Message: Codable {
 final class CoWritingSession: ObservableObject {
     enum Status: Equatable { case ready, reconnecting, problem(String), ended(String) }
 
-    let invite: Invite
+    /// nil for a project kept online.
+    let invite: Invite!
     let isHost: Bool
     @Published private(set) var status: Status = .ready
+    /// Why an online project can't be reached for now, when it's more than the connection.
+    @Published private(set) var problem: String?
     @Published private(set) var people: [Person] = []
     private(set) var me: Int
     var others: [Person] { people.filter { $0.id != me } }
@@ -44,6 +53,11 @@ final class CoWritingSession: ObservableObject {
     var onEdited: (() -> Void)?
     var onTitlePage: ((TitlePage) -> Void)?
     var onEnd: (() -> Void)?
+    var onTitle: ((String) -> Void)?
+    /// The online project can't be opened from here any more. `onEnd` follows.
+    var onGone: (() -> Void)?
+    /// The online copy moved on too far to add to. This gets the script as it was here before that one is taken instead.
+    var onReplaced: ((Script) -> Void)?
 
     private weak var text: PageTextView?
     private(set) var doc: LinearDoc
@@ -70,6 +84,11 @@ final class CoWritingSession: ObservableObject {
     private var queue = GuestQueue(revision: 0)
     private var host: Link?
     private var reconnect: ((@escaping (Link?) -> Void) -> Void)?
+    /// The key of an online project.
+    private var key: String?
+    private var pageUnsent = false
+    private var tries = 0
+    var isOnlineProject: Bool { key != nil }
 
     var isOver: Bool { if case .ended = status { return true } else { return false } }
 
@@ -88,6 +107,7 @@ final class CoWritingSession: ObservableObject {
     }
 
     func listen() {
+        guard let invite else { return }
         let l = Listener()
         l.onLink = { [weak self] in self?.accept($0) }
         l.onProblem = { [weak self] in self?.status = .problem($0) }
@@ -106,25 +126,34 @@ final class CoWritingSession: ObservableObject {
     /// What a guest gets on arrival, before there is a window to show it in.
     struct Arrival {
         fileprivate var link: Link, id: Int, revision: Int
-        var title: String, page: TitlePage, doc: LinearDoc
+        var title: String, page: TitlePage, doc: LinearDoc, owner: Bool, name: String
+        /// What came before the script was open.
+        fileprivate var early = Early()
+        func project(_ link: PrivateLink) -> SharedProject {
+            SharedProject(id: link.id, key: link.key, owner: owner, name: name, title: title, page: page, doc: doc, person: id, revision: revision)
+        }
     }
 
+    fileprivate final class Early { var messages: [Data] = [] }
+
     /// Introduces this copy to the host and waits for the script.
-    static func arrive(on link: Link, done: @escaping (Result<Arrival, JoinError>) -> Void) {
+    static func arrive(on link: Link, key: String? = nil, done: @escaping (Result<Arrival, JoinError>) -> Void) {
         var waiting = true
         func answer(_ r: Result<Arrival, JoinError>) { if waiting { waiting = false; done(r) } }
         link.onClose = { answer(.failure(.notFound)) }
         link.onReceive = { [weak link] data in
             guard let link, let message = try? JSONDecoder().decode(Message.self, from: data) else { return }
             switch message {
-            case .welcome(let id, let title, let page, let doc, let revision):
+            case .welcome(let id, let title, let page, let doc, let revision, let owner, let name):
                 guard doc.isSound else { answer(.failure(.notFound)); return }
-                answer(.success(Arrival(link: link, id: id, revision: revision, title: title, page: page, doc: doc)))
-            case .refused(let why): answer(.failure(.refused(why)))
+                let arrival = Arrival(link: link, id: id, revision: revision, title: title, page: page, doc: doc, owner: owner ?? false, name: name ?? Person.myName)
+                link.onReceive = { [early = arrival.early] in early.messages.append($0) }
+                answer(.success(arrival))
+            case .refused(let why), .gone(let why): answer(.failure(.refused(why)))
             default: break
             }
         }
-        send(.hello(version: Message.version, name: Person.myName, id: nil, resume: nil), on: link)
+        send(.hello(version: Message.version, name: Person.myName, id: nil, resume: nil, key: key), on: link)
     }
 
     enum JoinError: LocalizedError {
@@ -137,9 +166,10 @@ final class CoWritingSession: ObservableObject {
         }
     }
 
-    init(joining arrival: Arrival, text: PageTextView, invite: Invite, reconnect: @escaping (@escaping (Link?) -> Void) -> Void) {
+    init(joining arrival: Arrival, text: PageTextView, invite: Invite?, key: String? = nil, reconnect: @escaping (@escaping (Link?) -> Void) -> Void) {
         self.invite = invite
         self.reconnect = reconnect
+        self.key = key
         isHost = false
         me = arrival.id
         doc = arrival.doc
@@ -147,9 +177,42 @@ final class CoWritingSession: ObservableObject {
         title = arrival.title
         queue = GuestQueue(revision: arrival.revision)
         text.load(arrival.doc.elements)
-        doc = LinearDoc(text.currentElements())
+        if key == nil { doc = LinearDoc(text.currentElements()) }
         attach(text)
         connect(arrival.link)
+        let early = arrival.early.messages, link = arrival.link
+        early.forEach { link.onReceive?($0) }
+    }
+
+    /// Carries on with an online project from what was kept of it. `text` already shows it.
+    init(continuing project: SharedProject, text: PageTextView) {
+        invite = nil
+        key = project.key
+        isHost = false
+        me = project.person
+        doc = project.doc
+        page = project.page
+        title = project.title
+        queue = GuestQueue(revision: project.revision, sent: project.sent.map { ($0.id, $0.delta) }, waiting: project.waiting)
+        pageUnsent = project.pageUnsent
+        let link = project.link
+        reconnect = { SharedServer.connect(link, done: $0) }
+        people = [Person(id: me, name: project.name)]
+        status = .reconnecting
+        attach(text)
+        tryAgain(0)
+    }
+
+    /// Puts what has to be kept into `project`. Only right just after `flush`.
+    func fill(_ project: inout SharedProject) {
+        project.person = me
+        project.doc = doc
+        project.page = page
+        project.title = title
+        project.revision = queue.revision
+        project.sent = queue.sent.map { .init(id: $0.id, delta: $0.delta) }
+        project.waiting = queue.waiting
+        project.pageUnsent = pageUnsent
     }
 
     private func attach(_ text: PageTextView) {
@@ -229,6 +292,7 @@ final class CoWritingSession: ObservableObject {
     func changeTitlePage(_ new: TitlePage) {
         guard new != page, !isOver else { return }
         page = new
+        pageUnsent = isOnlineProject
         if isHost { broadcast(.page(new)) } else if let host { Self.send(.page(new), on: host) }
     }
 
@@ -276,7 +340,7 @@ final class CoWritingSession: ObservableObject {
         link.onClose = { [weak self] in self?.strangers[key] = nil }
         link.onReceive = { [weak self, weak link] data in
             guard let self, let link, self.strangers[key] != nil else { return }
-            guard case .hello(let version, let name, let id, let resume)? = try? JSONDecoder().decode(Message.self, from: data) else {
+            guard case .hello(let version, let name, let id, let resume, _)? = try? JSONDecoder().decode(Message.self, from: data) else {
                 link.close()
                 return
             }
@@ -296,11 +360,11 @@ final class CoWritingSession: ObservableObject {
             person = id
             guests[id]?.onClose = nil
             guests[id]?.close()
-            Self.send(.caughtUp(edits: Array(history.edits[resume...]), page: page), on: link)
+            Self.send(.caughtUp(edits: Array(history.edits[resume...]), page: page, title: nil), on: link)
         } else {
             person = nextID
             nextID += 1
-            Self.send(.welcome(id: person, title: title, page: page, doc: doc, revision: history.revision), on: link)
+            Self.send(.welcome(id: person, title: title, page: page, doc: doc, revision: history.revision, owner: nil, name: nil), on: link)
         }
         guests[person] = link
         people.removeAll { $0.id == person }
@@ -364,10 +428,18 @@ final class CoWritingSession: ObservableObject {
             guard let self, self.host === link, !self.isOver else { return }
             self.host = nil
             self.status = .reconnecting
+            self.people.removeAll { $0.id != self.me }
             self.carets = [:]
             self.showCarets()
-            self.tryAgain(0)
+            self.lineLost()
         }
+    }
+
+    /// Tries for an online project never stop, but get further apart until one works.
+    private func lineLost() {
+        guard isOnlineProject else { return tryAgain(0) }
+        tries += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + min(0.6 * pow(1.6, Double(tries)), 30)) { [weak self] in self?.tryAgain(0) }
     }
 
     private func tryAgain(_ attempt: Int) {
@@ -376,11 +448,12 @@ final class CoWritingSession: ObservableObject {
         reconnect? { [weak self] link in
             guard let self, !self.isOver, self.host == nil else { link?.close(); return }
             guard let link else {
+                if self.isOnlineProject { return self.lineLost() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.tryAgain(attempt + 1) }
                 return
             }
             self.connect(link)
-            Self.send(.hello(version: Message.version, name: Person.myName, id: self.me, resume: self.queue.revision), on: link)
+            Self.send(.hello(version: Message.version, name: Person.myName, id: self.me, resume: self.queue.revision, key: self.key), on: link)
         }
     }
 
@@ -388,15 +461,21 @@ final class CoWritingSession: ObservableObject {
         guard !isOver else { return }
         switch message {
         case .edit(let edit): take(edit)
-        case .caughtUp(let edits, let page):
-            edits.forEach(take)
-            if page != self.page { self.page = page; onTitlePage?(page) }
-            status = .ready
-            submit()
-            lastCaret = -1
-            sendCaret()
+        case .caughtUp(let edits, let page, let title):
+            for edit in edits where host != nil { take(edit) }
+            guard !isOver, host != nil else { return }
+            hearPage(page)
+            if let title { self.title = title; onTitle?(title) }
+            ready()
+        case .welcome(let id, let title, let page, let doc, let revision, _, _) where isOnlineProject:
+            guard doc.isSound else { return }
+            startOver(id, title, page, doc, revision)
+        case .title(let new): title = new; onTitle?(new)
+        case .gone(let why): onGone?(); end(why)
+        case .again: startAgain()
+        case .refused(let why) where isOnlineProject: problem = why
         case .welcome: end("Your co-writer started sharing again. Join with the new invite to carry on together.")
-        case .page(let new): page = new; onTitlePage?(new)
+        case .page(let new): hearPage(new)
         case .caret(let person, let at): setCaret(person, at)
         case .people(let list):
             people = list
@@ -408,9 +487,52 @@ final class CoWritingSession: ObservableObject {
         }
     }
 
+    private func hearPage(_ new: TitlePage) {
+        // One changed here is on its way and comes after this one, so it stays. The server sends it back once it has it.
+        if pageUnsent { if new == page { pageUnsent = false } } else if new != page { page = new; onTitlePage?(new) }
+    }
+
+    private func ready() {
+        tries = 0
+        problem = nil
+        status = .ready
+        if pageUnsent, let host { Self.send(.page(page), on: host) }
+        submit()
+        lastCaret = -1
+        sendCaret()
+    }
+
+    /// Asks for the server's copy, since this one no longer fits.
+    private func startAgain() {
+        queue = GuestQueue(revision: -1, sent: queue.sent, waiting: queue.waiting)
+        let old = host, lost = host?.onClose
+        lost?()
+        old?.close()
+    }
+
+    /// Takes the server's script in place of this one.
+    private func startOver(_ id: Int, _ title: String, _ new: TitlePage, _ doc: LinearDoc, _ revision: Int) {
+        if queue.sent != nil, let text { onReplaced?(Script(titlePage: page, elements: text.currentElements())) }
+        me = id
+        queue = GuestQueue(revision: revision)
+        undoStack = SharedUndo()
+        self.doc = doc
+        if let text {
+            let at = min(text.selectedRange().location, doc.count - 1)
+            text.load(doc.elements)
+            text.setSelectedRange(NSRange(location: at, length: 0))
+        }
+        hearPage(new)
+        self.title = title
+        onTitle?(title)
+        ready()
+        onEdited?()
+    }
+
     private func take(_ edit: SharedEdit) {
         let mine = queue.sent?.id == edit.id
         if let delta = queue.receive(edit) {
+            if isOnlineProject, !delta.fits(doc) { return startAgain() }
             guard delta.fits(doc) else { end("The two copies got out of step, so sharing stopped. Join again to carry on together."); return }
             applyOthers(delta, author: edit.author)
         } else if mine {

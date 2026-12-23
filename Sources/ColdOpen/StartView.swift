@@ -24,7 +24,7 @@ struct StartView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Start typing, or").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 6)
             StartRow(symbol: "square.and.arrow.down", title: "Import a script", detail: "PDF, Final Draft, Fountain or text") { ScriptImport.chooseFiles() }
-            StartRow(symbol: "person.2", title: "Join a co-writer", detail: "With the invite they sent you") {
+            StartRow(symbol: "person.2", title: "Join a co-writer", detail: "With the link or invite they sent you") {
                 NSApp.sendAction(#selector(AppDelegate.joinScript(_:)), to: nil, from: nil)
             }
             StartRow(symbol: "text.book.closed", title: "Look at a sample", detail: "Two pages that show how it works") {

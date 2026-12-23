@@ -18,6 +18,7 @@
 	<key>NSSupportsAutomaticTermination</key><true/>
 	<key>NSSupportsSuddenTermination</key><false/>
 	<key>ColdOpenRelay</key><string>wss://cold-open-relay.cold-open-relay.workers.dev</string>
+	<key>StorylineSite</key><string>https://storyline-app.pages.dev</string>
 	<key>NSLocalNetworkUsageDescription</key><string>Storyline uses your network to write a script together with someone nearby.</string>
 	<key>NSBonjourServices</key><array><string>_coldopen._tcp</string></array>
 	<key>CFBundleURLTypes</key>

@@ -33,7 +33,7 @@ public struct GuestQueue: Sendable {
     public private(set) var sent: (id: UUID, delta: Delta)?
     public private(set) var waiting: Delta?
 
-    public init(revision: Int) { self.revision = revision }
+    public init(revision: Int, sent: (id: UUID, delta: Delta)? = nil, waiting: Delta? = nil) { self.revision = revision; self.sent = sent; self.waiting = waiting }
 
     /// Records a local edit. Returns true when there is something new to send.
     public mutating func add(_ delta: Delta) -> Bool {

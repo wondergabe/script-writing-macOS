@@ -19,7 +19,8 @@ A native screenwriting app for the Mac, written in Swift.
 - Jot Down an Idea (⌘J) files a thought as a note under the current line without moving the caret. Notes are listed in the sidebar and never print.
 - Focus on Writing (⇧⌘F) hides the panels, fades everything but the current line or speech, and holds it at a steady height.
 - Format check (⇧⌘K): 39 checks on headings, character names, dialogue, parentheticals, transitions, action and spacing. Each says why it matters. Mistakes are kept apart from suggestions, most have a one-click fix, and you can ignore a line or turn a check off.
-- Write Together: share an invite and edit one script at the same time, with each other's cursors, your own undo, and writing that carries on through a dropped connection. It connects directly on the same network, and through a small relay elsewhere. The relay passes on messages it can't read and stores nothing.
+- Share: make a private link for each person. They open the script whenever they like, on a Mac or in the [web app](https://storyline-app.pages.dev), even when you're away. Turn off any link, or stop sharing and the script leaves the server. No accounts. What you write offline is kept and sent later. The key is never written into the script file.
+- Write live with an invite code: edit one script at the same time, with each other's cursors, your own undo, and writing that carries on through a dropped connection. It connects directly on the same network, and through a small relay elsewhere. The relay passes on messages it can't read and stores nothing.
 
 ## Build
 
@@ -38,6 +39,10 @@ For TestFlight, run `scripts/testflight.sh` to make a sandboxed, universal archi
 scripts/test.sh
 ```
 
+### Shared projects
+
+They are kept by the web app's server, whose address is `StorylineSite` in `Resources/Info.plist`. `SharedProjectTests` need one to talk to: set `STORYLINE_SITE` when running `scripts/test.sh`, or most of them are skipped.
+
 ### Relay
 
 `relay/` is a Cloudflare Worker that connects writers who aren't on the same network. To run your own: `cd relay && npm install && npx wrangler login && npx wrangler deploy`, then put its address in `ColdOpenRelay` in `Resources/Info.plist`. Without an address, sharing works on the local network only.
@@ -49,7 +54,9 @@ scripts/test.sh
 
 ## Not there yet
 
-- The person sharing has to have the script open for others to join.
+- With an invite code, the person sharing has to have the script open for others to join. Private links don't need that.
+- Private links open from File > Join a Script, not by clicking them, which opens the web app.
+- Renaming a script file doesn't rename the shared project.
 - Revision mode (colored pages, revision marks) and locked pages.
 - Script notes, revision marks, tags and beats from `.fdx` files are not imported. The app says so when it opens one.
 - PDF import can mistake a paragraph's type in unusual layouts, and doesn't keep underlining or lyrics.

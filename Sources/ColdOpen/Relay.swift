@@ -114,13 +114,19 @@ final class RelaySocket: NSObject, URLSessionWebSocketDelegate {
     private var heard = Date()
     private var closed = false
 
-    init(_ url: URL) {
+    private let asText: Bool
+
+    convenience init(_ url: URL) { self.init(URLRequest(url: url), asText: false) }
+
+    /// `asText` sends and takes text messages, and larger ones, as the website's server does.
+    init(_ request: URLRequest, asText: Bool) {
+        self.asText = asText
         super.init()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
-        task = session.webSocketTask(with: url)
-        task.maximumMessageSize = 1 << 20
+        task = session.webSocketTask(with: request)
+        task.maximumMessageSize = asText ? 64 << 20 : 1 << 20
     }
 
     func start() { task.resume() }
@@ -148,13 +154,17 @@ final class RelaySocket: NSObject, URLSessionWebSocketDelegate {
             guard let self, !self.closed else { return }
             guard case .success(let message) = result else { return self.finish() }
             self.heard = Date()
-            if case .data(let data) = message { self.onData?(data) }
+            switch message {
+            case .data(let data): if !self.asText { self.onData?(data) }
+            case .string(let s): if self.asText, s != "pong" { self.onData?(Data(s.utf8)) }
+            @unknown default: break
+            }
             self.listen()
         }
     }
 
     func send(_ data: Data) {
-        task.send(.data(data)) { [weak self] error in
+        task.send(asText ? .string(String(decoding: data, as: UTF8.self)) : .data(data)) { [weak self] error in
             if error != nil { DispatchQueue.main.async { self?.finish() } }
         }
     }

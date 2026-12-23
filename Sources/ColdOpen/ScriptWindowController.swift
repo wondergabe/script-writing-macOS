@@ -29,7 +29,7 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
         document.sharing.$notice.compactMap { $0 }.sink { [weak self] text in
             guard let window = self?.window, window.isVisible, text != "Sharing has stopped." else { return }
             let alert = NSAlert()
-            alert.messageText = "You’re no longer writing together"
+            alert.messageText = "This script is no longer shared with you"
             alert.informativeText = text
             alert.beginSheetModal(for: window)
         }.store(in: &watching)
@@ -286,10 +286,9 @@ final class ScriptWindowController: NSWindowController, NSWindowDelegate, NSTool
     @objc func writeTogether(_ sender: Any?) {
         guard let script else { return }
         if let popover, popover.isShown { popover.close(); return }
-        script.share()
         let p = NSPopover()
         p.behavior = .transient
-        p.contentViewController = NSHostingController(rootView: SharePanel(model: script.sharing))
+        p.contentViewController = NSHostingController(rootView: SharePanel(model: script.sharing, script: script))
         popover = p
         if let shareView, shareView.window != nil {
             p.show(relativeTo: shareView.bounds, of: shareView, preferredEdge: .minY)

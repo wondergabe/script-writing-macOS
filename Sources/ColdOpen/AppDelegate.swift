@@ -39,10 +39,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func joinScript(_ sender: Any?) {
         // An invite that was just copied is almost certainly the one to use.
         let copied = NSPasteboard.general.string(forType: .string) ?? ""
-        joinWindow.show(filled: copied.contains("coldopen://join/") && Invite(copied) != nil ? copied : "")
+        joinWindow.show(filled: copied.contains("coldopen://join/") && Invite(copied) != nil || PrivateLink(copied) != nil ? copied : "")
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) { NSApp.activate(ignoringOtherApps: true) }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        for case let document as ScriptDocument in NSDocumentController.shared.documents { document.keepProject(now: true) }
+    }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
@@ -78,6 +82,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 }
 
+/// Lists the shared projects this Mac knows, whether or not they were saved as files.
+private final class SharedMenu: NSObject, NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let all = SharedStore.all()
+        menu.items = all.map { project in
+            let i = NSMenuItem(title: project.title, action: #selector(open(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = project.id
+            return i
+        }
+        if all.isEmpty {
+            menu.items = [NSMenuItem(title: "None Yet", action: nil, keyEquivalent: "")]
+        }
+    }
+    @objc private func open(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String, let project = SharedStore.get(id) { ScriptDocument.open(project) }
+    }
+}
+
 enum MainMenu {
     private static func item(_ title: String, _ action: Selector?, _ key: String = "", _ flags: NSEvent.ModifierFlags = .command,
                              tag: Int = 0, object: Any? = nil) -> NSMenuItem {
@@ -98,6 +121,13 @@ enum MainMenu {
 
     static let writingKinds: [ElementKind] = [.sceneHeading, .action, .character, .parenthetical, .dialogue, .transition, .shot]
     static let otherKinds: [ElementKind] = [.centered, .lyrics, .section, .synopsis, .note, .omitted, .pageBreak]
+
+    private static let sharedMenu = SharedMenu()
+    private static func sharedProjects() -> NSMenuItem {
+        let m = menu("Shared Projects", [])
+        m.submenu?.delegate = sharedMenu
+        return m
+    }
 
     static func build() -> NSMenu {
         let line = { NSMenuItem.separator() }
@@ -129,8 +159,8 @@ enum MainMenu {
             item("Move To…", #selector(NSDocument.move(_:))),
             menu("Revert To", [item("Last Saved Version", #selector(NSDocument.revertToSaved(_:))),
                                item("Browse All Versions…", #selector(NSDocument.browseVersions(_:)))]), line(),
-            item("Write Together…", #selector(W.writeTogether(_:)), "i", [.command, .shift]),
-            item("Join a Script…", #selector(AppDelegate.joinScript(_:)), "j", [.command, .shift]), line(),
+            item("Share…", #selector(W.writeTogether(_:)), "i", [.command, .shift]),
+            item("Join a Script…", #selector(AppDelegate.joinScript(_:)), "j", [.command, .shift]), sharedProjects(), line(),
             item("Export as PDF…", #selector(ScriptDocument.exportPDF(_:)), "e", [.command, .shift]),
             item("Export as Final Draft (FDX)…", #selector(ScriptDocument.exportFDX(_:))), line(),
             item("Title Page…", #selector(W.editTitlePage(_:)), "t", [.command, .shift]),
