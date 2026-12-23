@@ -206,10 +206,10 @@ final class LayoutTests: XCTestCase {
 final class SmartTypeTests: XCTestCase {
     func testSuggestions() {
         let t = SmartType([Element(.sceneHeading, "INT. KITCHEN - DAY"), Element(.character, "SAM (V.O.)"), Element(.character, "SALLY"), Element(.character, "SAM")])
-        XCTAssertEqual(t.suggestions(for: .character, text: "sa").map(\.text), ["SAM", "SALLY"])
+        XCTAssertEqual(t.suggestions(for: .character, text: "sa").map(\.text), ["SALLY", "SAM", "SA"])
         XCTAssertEqual(t.suggestions(for: .character, text: "SAM"), [])
         XCTAssertEqual(t.suggestions(for: .character, text: "SAM (V").map(\.text), ["SAM (V.O.)"])
-        XCTAssertEqual(t.suggestions(for: .sceneHeading, text: "EXT. KI").map(\.text), ["EXT. KITCHEN - "])
+        XCTAssertEqual(t.suggestions(for: .sceneHeading, text: "EXT. KI").map(\.text), ["EXT. KITCHEN - ", "EXT. KI - "])
         XCTAssertEqual(t.suggestions(for: .sceneHeading, text: "INT. KITCHEN - N").map(\.text), ["INT. KITCHEN - NIGHT"])
         XCTAssertEqual(t.suggestions(for: .action, text: "SA"), [])
     }
@@ -219,9 +219,53 @@ final class SmartTypeTests: XCTestCase {
                       Element(.character, "JO (O.S.)"), Element(.dialogue, "Yo."), Element(.character, "")]
         let t = SmartType(script, skipping: 6)
         XCTAssertEqual(t.nextSpeakers(script, before: 6), ["SAM", "JO", "ANN"])
-        XCTAssertEqual(t.openers(for: .sceneHeading, speakers: []).first?.text, "INT. ")
+        XCTAssertEqual(t.openers(for: .sceneHeading).first?.text, "INT. ")
         XCTAssertEqual(t.suggestions(for: .sceneHeading, text: "INT. BAR ").first?.text, "INT. BAR - DAY")
         XCTAssertEqual(t.suggestions(for: .sceneHeading, text: "INT. BAR").first?.text, "INT. BAR - DAY")
+    }
+
+    func testIntroducedPeopleAreOffered() {
+        let t = SmartType([Element(.sceneHeading, "INT. BOOTH - NIGHT"), Element(.action, "NORA VANCE (60s) threads film. A BANG outside. MR. ALDER, 70, waits.")])
+        XCTAssertEqual(Set(t.speakers), ["MR. ALDER", "NORA", "NORA VANCE"])
+        XCTAssertLessThan(t.speakers.firstIndex(of: "NORA")!, t.speakers.firstIndex(of: "NORA VANCE")!)
+        let later = SmartType([Element(.action, "NORA VANCE (60s) threads film."), Element(.character, "NORA"), Element(.dialogue, "Hm.")])
+        XCTAssertEqual(later.speakers, ["NORA"])
+        XCTAssertEqual(t.suggestions(for: .character, text: "ALD").first?.text, "MR. ALDER")
+        XCTAssertEqual(t.openers(for: .character).first?.detail, "New")
+    }
+
+    func testMentionedPersonSpeaksNext() {
+        let t = SmartType([Element(.character, "ANN"), Element(.dialogue, "Hi."), Element(.character, "BO"), Element(.dialogue, "Hi."),
+                           Element(.sceneHeading, "EXT. YARD - DAY"), Element(.action, "Bo walks in.")])
+        XCTAssertEqual(t.speakers, ["BO", "ANN"])
+    }
+
+    /// Return must never swap a finished name or place for a longer one.
+    func testFinishedWordsAreLeftAlone() {
+        let t = SmartType([Element(.sceneHeading, "INT. CABIN BEDROOM - NIGHT"), Element(.character, "JO"), Element(.character, "JOHN"), Element(.character, "SAM & ANN")])
+        XCTAssertEqual(t.suggestions(for: .character, text: "JO").map(\.isHint), [true])
+        XCTAssertEqual(t.suggestions(for: .character, text: "SAM").first?.text, "SAM")
+        XCTAssertEqual(t.suggestions(for: .character, text: "JOH").first?.text, "JOHN")
+        XCTAssertTrue(t.suggestions(for: .character, text: "JO ").allSatisfy(\.isHint))
+        XCTAssertEqual(t.suggestions(for: .sceneHeading, text: "INT. CABIN").first?.text, "INT. CABIN - ")
+        XCTAssertEqual(t.suggestions(for: .sceneHeading, text: "INT. CAB").first?.text, "INT. CABIN BEDROOM - ")
+    }
+
+    func testPlacesAndTimesFollowTheStory() {
+        let t = SmartType([Element(.sceneHeading, "INT. BAR - NIGHT"), Element(.sceneHeading, "EXT. YARD - NIGHT"), Element(.sceneHeading, "INT. BAR - BACK ROOM - NIGHT")])
+        XCTAssertEqual(t.suggestions(for: .sceneHeading, text: "EXT. ").prefix(2).map(\.text), ["EXT. BAR - BACK ROOM - ", "EXT. YARD - "], "stepping outside, then known exteriors")
+        XCTAssertEqual(t.suggestions(for: .sceneHeading, text: "INT. ").map(\.text), ["INT. BAR - BACK ROOM - ", "INT. BAR - ", "INT. YARD - "])
+        XCTAssertEqual(t.suggestions(for: .sceneHeading, text: "INT. SHOP - ").first?.text, "INT. SHOP - NIGHT")
+        XCTAssertTrue(t.suggestions(for: .sceneHeading, text: "INT. BAR - B").contains { $0.text == "INT. BAR - BACK ROOM - " })
+    }
+
+    func testSuggestionsStayFastInALongScript() {
+        var long: [Element] = []
+        for i in 0..<1500 { long += [Element(.sceneHeading, "INT. ROOM \(i % 60) - DAY"), Element(.action, "SAM (30s) looks at Ann, who is holding a BIG RED BOX by the window."), Element(.character, "SAM")] }
+        let start = Date()
+        for _ in 0..<5 { _ = SmartType(long, skipping: long.count - 1) }
+        XCTAssertLessThan(Date().timeIntervalSince(start) / 5, 0.25)
+        print("suggestions, 4500 paragraphs:", Date().timeIntervalSince(start) / 5)
     }
 
     func testStatistics() {

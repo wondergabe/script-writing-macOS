@@ -29,12 +29,13 @@ final class SuggestionPopup {
         panel.contentView = back
     }
 
-    func show(_ choices: [(label: String, detail: String)], at anchor: NSRect, in window: NSWindow) {
+    /// With `choosing` off nothing is selected, so Return and Tab keep their usual meaning until an arrow key picks a row.
+    func show(_ choices: [(label: String, detail: String)], choosing: Bool = true, at anchor: NSRect, in window: NSWindow) {
         list.choices = choices
-        list.selection = 0
-        let widest = choices.map { ($0.label as NSString).size(withAttributes: ListView.text).width }.max() ?? 0
-        let extra: CGFloat = choices.contains { !$0.detail.isEmpty } ? 44 : 0
-        let size = NSSize(width: max(140, ceil(widest) + 28 + extra), height: CGFloat(choices.count) * ListView.row + 10)
+        list.selection = choosing ? 0 : -1
+        func width(_ s: String) -> CGFloat { s.isEmpty ? 0 : (s as NSString).size(withAttributes: ListView.text).width }
+        let widest = choices.map { width($0.label) + ($0.detail.isEmpty ? 0 : width($0.detail) + 20) }.max() ?? 0
+        let size = NSSize(width: max(140, ceil(widest) + 28), height: CGFloat(choices.count) * ListView.row + 10)
         var origin = NSPoint(x: anchor.minX - 10, y: anchor.minY - size.height - 4)
         if let screen = window.screen?.visibleFrame, origin.y < screen.minY { origin.y = anchor.maxY + 4 }
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
@@ -53,7 +54,7 @@ final class SuggestionPopup {
 
     func move(_ by: Int) {
         guard !list.choices.isEmpty else { return }
-        list.selection = (list.selection + by + list.choices.count) % list.choices.count
+        list.selection = (max(list.selection, by > 0 ? -1 : 0) + by + list.choices.count) % list.choices.count
         list.needsDisplay = true
     }
 
@@ -78,7 +79,7 @@ final class SuggestionPopup {
                 }
                 (choice.label as NSString).draw(at: NSPoint(x: rect.minX + 8, y: rect.minY + 4), withAttributes: attributes)
                 if !choice.detail.isEmpty {
-                    if i != selection { attributes[.foregroundColor] = NSColor.secondaryLabelColor }
+                    if i != selection { attributes[.foregroundColor] = NSColor.labelColor.withAlphaComponent(0.65) }
                     let w = (choice.detail as NSString).size(withAttributes: attributes).width
                     (choice.detail as NSString).draw(at: NSPoint(x: rect.maxX - w - 8, y: rect.minY + 4), withAttributes: attributes)
                 }

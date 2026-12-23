@@ -693,12 +693,33 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         }
         fixTypingAttributes()
         super.insertText(kind.isUppercase ? text.uppercased() : text, replacementRange: replacementRange)
-        if kind == .action { detectElement(after: text) }
+        if kind == .action || kind == .sceneHeading { completeIntro(after: text) }
+        if kind == .action, currentKind == .action { detectElement(after: text) }
         updatePopup()
     }
 
     private static let typedHeading = try! NSRegularExpression(
         pattern: #"^((INT|EXT|EST)\.|(INT\.?/EXT\.?|EXT\.?/INT\.?|I\.?/E\.?) )$"#, options: .caseInsensitive)
+
+    /// "int " without its period is still the start of a scene.
+    private func completeIntro(after typed: String) {
+        let range = content(at: selectedRange().location)
+        guard typed == " ", range.length == 4, selectedRange().location == NSMaxRange(range) else { return }
+        let text = string_.substring(with: range).uppercased()
+        guard text == "INT " || text == "EXT " else { return }
+        setKind(.sceneHeading, at: range.location)
+        super.insertText(".", replacementRange: NSRange(location: range.location + 3, length: 0))
+        setSelectedRange(NSRange(location: range.location + 5, length: 0))
+    }
+
+    /// A known character's name alone in capitals on an action line was meant as a cue.
+    private func detectCue(_ text: String, at location: Int) -> Bool {
+        guard text.count < 40, text == text.uppercased(), text.contains(where: \.isLetter) else { return false }
+        let name = SmartType.name(text)
+        guard elements.contains(where: { $0.kind == .character && SmartType.name($0.text) == name }) else { return false }
+        setKind(.character, at: location)
+        return true
+    }
 
     /// Turns action into a scene heading or transition as soon as it reads like one.
     private func detectElement(after typed: String) {
@@ -712,7 +733,7 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         guard typed == "." || typed == " " || typed == ":" else { return }
         if Self.typedHeading.firstMatch(in: text, range: NSRange(location: 0, length: range.length)) != nil {
             setKind(.sceneHeading, at: range.location)
-        } else if text.hasSuffix(" TO:"), text == text.uppercased(), text.count < 40 {
+        } else if (text.hasSuffix(" TO:") && text == text.uppercased() && text.count < 40) || text == "FADE OUT." || text == "FADE TO BLACK." {
             setKind(.transition, at: range.location)
         }
     }
@@ -747,13 +768,14 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     private static let cycle: [ElementKind] = [.action, .character, .transition, .sceneHeading]
 
     override func insertNewline(_ sender: Any?) {
-        if popup.isVisible { pick(popup.selection, thenReturn: true); return }
+        if popup.isVisible, popup.selection >= 0 { pick(popup.selection, thenReturn: true); return }
         let selection = selectedRange()
         if selection.length > 0 { super.deleteBackward(nil) }
         let caret = selectedRange().location
         let range = content(at: caret)
-        let kind = meta(at: caret).kind
+        var kind = meta(at: caret).kind
         let text = string_.substring(with: range)
+        if kind == .action, caret == NSMaxRange(range), detectCue(text, at: range.location) { kind = .character }
 
         if text.isEmpty || (kind == .parenthetical && text == "()") {
             // Return on an empty line steps out to the next likely element instead of adding a gap.
@@ -789,7 +811,10 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     }
 
     override func insertTab(_ sender: Any?) {
-        if popup.isVisible, !choosingKind { pick(popup.selection, thenReturn: false); return }
+        if popup.isVisible, !choosingKind {
+            if popup.selection >= 0 { pick(popup.selection, thenReturn: false); return }
+            if currentKind == .parenthetical { pick(0, thenReturn: false); return }
+        }
         hidePopup()
         tab(forward: true)
     }
@@ -799,11 +824,13 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     private func tab(forward: Bool) {
         let caret = selectedRange().location
         let range = content(at: caret)
-        let kind = currentKind
+        var kind = currentKind
         let text = string_.substring(with: range)
+        if forward, kind == .action, caret == NSMaxRange(range), detectCue(text, at: range.location) { kind = .character }
         if forward, selectedRange().length == 0, range.length > 0, text != "()",
-           caret == NSMaxRange(range) || (kind == .parenthetical && caret == NSMaxRange(range) - 1) {
-            // At the end of a line, Tab starts the next element.
+           caret == NSMaxRange(range) || range.length > 40 || (kind == .parenthetical && caret == NSMaxRange(range) - 1) {
+            // At the end of a line, Tab starts the next element. So it does inside a full sentence, which can't have been
+            // meant as a name; only a short line changes type.
             setSelectedRange(NSRange(location: NSMaxRange(range), length: 0))
             undoManager?.beginUndoGrouping()
             typeRaw("\n")
@@ -1056,29 +1083,28 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     /// `opening` is true when a line has just been started, which is when an empty line gets a prompt.
     private func updatePopup(opening: Bool = false) {
         let caret = selectedRange()
-        let range = content(at: caret.location)
+        let range = content(at: caret.location), kind = currentKind
+        // Inside brackets the end of the line is just before the closing one.
+        let end = NSMaxRange(range) - (kind == .parenthetical && string_.substring(with: range).hasSuffix(")") ? 1 : 0)
         guard UserDefaults.standard.object(forKey: "suggestions") as? Bool ?? true,
-              window?.firstResponder === self, caret.length == 0, caret.location == NSMaxRange(range), !hasMarkedText() else {
+              [.sceneHeading, .character, .transition, .shot, .parenthetical].contains(kind), range.length > 0 || opening,
+              window?.firstResponder === self, caret.length == 0, caret.location == end, !hasMarkedText() else {
             hidePopup()
             return
         }
         let index = currentElement
         let smart = SmartType(elements, skipping: index)
-        let found: [SmartType.Suggestion]
-        if range.length == 0 {
-            found = opening ? smart.openers(for: currentKind, speakers: smart.nextSpeakers(elements, before: index)) : []
-        } else {
-            found = smart.suggestions(for: currentKind, text: string_.substring(with: range))
-        }
-        show(found.map { ($0.label, "") }, found.map(Choice.text))
+        var found = range.length == 0 ? smart.openers(for: kind) : smart.suggestions(for: kind, text: string_.substring(with: range))
+        if kind == .parenthetical, !found.isEmpty { found[0].detail = "tab" }
+        show(found.map { ($0.label, $0.detail) }, found.map(Choice.text), choosing: !(found.first?.isHint ?? false))
     }
 
-    private func show(_ rows: [(String, String)], _ new: [Choice]) {
+    private func show(_ rows: [(String, String)], _ new: [Choice], choosing: Bool = true) {
         guard !new.isEmpty, let window else { hidePopup(); return }
         choices = new
         popupCaret = selectedRange().location
         let anchor = firstRect(forCharacterRange: NSRange(location: popupCaret, length: 0), actualRange: nil)
-        popup.show(rows, at: anchor, in: window)
+        popup.show(rows, choosing: choosing, at: anchor, in: window)
     }
 
     /// Return on an empty line asks what comes next. The likeliest answer is first.
@@ -1087,8 +1113,21 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
             setKind(likely, at: selectedRange().location)
             return
         }
-        let kinds = [likely] + MainMenu.writingKinds.filter { $0 != likely }
+        // Mid-scene, with someone there to speak, a line of dialogue is far likelier than a new scene.
+        var first = [likely]
+        if likely == .sceneHeading, let last = elements[..<currentElement].last(where: { $0.kind.isPrinted && !$0.text.isEmpty })?.kind,
+           last.continuesSpeech || (last == .action && someoneIsHere) { first.insert(.character, at: 0) }
+        let kinds = first + MainMenu.writingKinds.filter { !first.contains($0) }
         show(kinds.map { ($0.title, "⌘\((MainMenu.writingKinds.firstIndex(of: $0) ?? 0) + 1)") }, kinds.map(Choice.kind))
+    }
+
+    /// Whether anyone has spoken in the scene being written.
+    private var someoneIsHere: Bool {
+        for e in elements[..<currentElement].reversed() {
+            if e.kind == .character { return true }
+            if e.kind == .sceneHeading { return false }
+        }
+        return false
     }
 
     private func pick(_ index: Int, thenReturn: Bool) {
@@ -1119,7 +1158,7 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     }
 
     override func moveDown(_ sender: Any?) { if popup.isVisible { popup.move(1) } else { super.moveDown(sender) } }
-    override func moveUp(_ sender: Any?) { if popup.isVisible { popup.move(-1) } else { super.moveUp(sender) } }
+    override func moveUp(_ sender: Any?) { if popup.isVisible, popup.selection >= 0 { popup.move(-1) } else { super.moveUp(sender) } }
     override func cancelOperation(_ sender: Any?) { hidePopup() }
     override func complete(_ sender: Any?) { hidePopup() }
 

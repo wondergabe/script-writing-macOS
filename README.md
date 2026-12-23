@@ -5,7 +5,7 @@ A native screenwriting app for the Mac, written in Swift. "Cold Open" is a worki
 ## What it does
 
 - Lays out scripts on real pages as you type, with standard margins, `(MORE)` and `(CONT'D)`.
-- Moves between elements with Return and Tab, and suggests names, places and times you've already used.
+- Moves between elements with Return and Tab, and suggests who speaks next, places and times by reading the scene you're in. It offers people the action has introduced, and never replaces a finished name.
 - Shows scenes in a sidebar and as index cards. Drag to reorder them, double-click a card to open its scene.
 - Saves [Fountain](https://fountain.io) files, which are plain text that other screenwriting apps can open.
 - Imports PDFs and Final Draft `.fdx` files as new, editable scripts, leaving the original alone: File > Import, or drop the file on a window.
