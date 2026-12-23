@@ -1,11 +1,11 @@
-# Cold Open
+# Storyline
 
-A native screenwriting app for the Mac, written in Swift. "Cold Open" is a working title.
+A native screenwriting app for the Mac, written in Swift.
 
 ## What it does
 
 - Lays out scripts on real pages as you type, with standard margins, `(MORE)` and `(CONT'D)`.
-- Moves between elements with Return and Tab, and suggests who speaks next, places and times by reading the scene you're in. It offers people the action has introduced, and never replaces a finished name.
+- Moves between elements with Return and Tab. After a speech, Return goes to whoever answers; type a sentence instead and the line becomes action. Suggests who speaks next, places and times by reading the scene you're in. It offers people the action has introduced, and never replaces a finished name.
 - Shows scenes in a sidebar and as index cards. Drag to reorder them, double-click a card to open its scene.
 - Saves [Fountain](https://fountain.io) files, which are plain text that other screenwriting apps can open.
 - Imports PDFs and Final Draft `.fdx` files as new, editable scripts, leaving the original alone: File > Import, or drop the file on a window.
@@ -29,8 +29,10 @@ Needs macOS 14 or later and Xcode.
 scripts/build-app.sh
 ```
 
-This makes `dist/Cold Open.app`. Drag it to Applications to install it. Add `--universal` to support Intel Macs.
+This makes `dist/Storyline.app`. Drag it to Applications to install it. Add `--universal` to support Intel Macs.
 The app is signed for local use only. To share it with others, sign it with a Developer ID (`SIGN_IDENTITY`) and notarize it.
+
+For TestFlight, run `scripts/testflight.sh` to make a sandboxed, universal archive, or add `--upload` to sign it and send it to App Store Connect. That needs Xcode signed in to a paid developer team and an app record there. Set `TEAM_ID` if you belong to more than one team.
 
 ```bash
 scripts/test.sh

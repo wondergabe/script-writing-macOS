@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds "dist/Cold Open.app". Pass --universal to include Intel Macs.
+# Builds "dist/Storyline.app". Pass --universal to include Intel Macs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 flags=(-c release --product ColdOpen)
@@ -7,7 +7,7 @@ flags=(-c release --product ColdOpen)
 swift build "${flags[@]}"
 bin=$(swift build "${flags[@]}" --show-bin-path)
 
-app="dist/Cold Open.app"
+app="${OUT_DIR:-dist}/Storyline.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/ColdOpen" "$app/Contents/MacOS/ColdOpen"

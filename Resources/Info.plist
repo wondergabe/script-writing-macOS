@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleName</key><string>Cold Open</string>
-	<key>CFBundleDisplayName</key><string>Cold Open</string>
+	<key>CFBundleName</key><string>Storyline</string>
+	<key>CFBundleDisplayName</key><string>Storyline</string>
 	<key>CFBundleIdentifier</key><string>com.wondergabe.coldopen</string>
 	<key>CFBundleExecutable</key><string>ColdOpen</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
@@ -18,7 +18,7 @@
 	<key>NSSupportsAutomaticTermination</key><true/>
 	<key>NSSupportsSuddenTermination</key><false/>
 	<key>ColdOpenRelay</key><string>wss://cold-open-relay.cold-open-relay.workers.dev</string>
-	<key>NSLocalNetworkUsageDescription</key><string>Cold Open uses your network to write a script together with someone nearby.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>Storyline uses your network to write a script together with someone nearby.</string>
 	<key>NSBonjourServices</key><array><string>_coldopen._tcp</string></array>
 	<key>CFBundleURLTypes</key>
 	<array>

@@ -2,7 +2,7 @@ import AppKit
 import ScriptCore
 
 enum AppInfo {
-    static let name = "Cold Open"
+    static let name = "Storyline"
 }
 
 extension Paper {

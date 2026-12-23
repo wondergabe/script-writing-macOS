@@ -785,10 +785,26 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
             setSelectedRange(NSRange(location: selectedRange().location + 1, length: 0))
             return
         }
+        if kind == .character {
+            let cue = content(at: selectedRange().location)
+            if cue.length == 0, followsSpeech {
+                if text == "(" { setKind(.parenthetical, at: cue.location); return }
+                // A whole phrase can arrive at once from dictation.
+                if text.count > 4, isProse(text) || Loose.speech([Run(text)], known: people) != nil {
+                    setKind(.action, at: cue.location)
+                    insertText(value, replacementRange: replacementRange)
+                    return
+                }
+            }
+            if text == " ", finishCue(cue) { return }
+            followCue(cue, typing: text)
+        }
         fixTypingAttributes()
         super.insertText(kind.isUppercase ? text.uppercased() : text, replacementRange: replacementRange)
-        if kind == .action || kind == .sceneHeading { completeIntro(after: text) }
-        if kind == .action, currentKind == .action { detectElement(after: text) }
+        let mayChange = kind == .action || (kind == .character && followsSpeech)
+        if mayChange || kind == .sceneHeading { completeIntro(after: text) }
+        if mayChange, currentKind == kind { detectElement(after: text) }
+        if kind == .character, currentKind == .character { detectProse() }
         if kind == .action, currentKind == .action { detectSpeech(after: text) }
         updatePopup()
     }
@@ -805,6 +821,48 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         setKind(.sceneHeading, at: range.location)
         super.insertText(".", replacementRange: NSRange(location: range.location + 3, length: 0))
         setSelectedRange(NSRange(location: range.location + 5, length: 0))
+    }
+
+    /// What has been typed on a cue so far, before it was put in capitals. Nil once it can't be known.
+    private var typedCue: String? = ""
+
+    private func followCue(_ range: NSRange, typing text: String) {
+        let shown = string_.substring(with: range), caret = selectedRange()
+        if shown.isEmpty { typedCue = text; return }
+        guard caret.length == 0, caret.location == NSMaxRange(range), let typed = typedCue, typed.uppercased().hasPrefix(shown) else { typedCue = nil; return }
+        typedCue = typed.prefix(shown.count) + text
+    }
+
+    /// "Paolo sits" and "He nods" are sentences. "Paolo", "PAOLO", "paolo" and "Young girl", once she is in the script, are names.
+    private func isProse(_ typed: String) -> Bool {
+        let words = typed.split(separator: " ").map(String.init)
+        guard words.count > 1, typed != typed.uppercased(), !typed.contains("("), !words[0].hasSuffix(".") else { return false }
+        let sentence = words[0].first!.isUppercase && words[0].dropFirst().allSatisfy { !$0.isUppercase } && words[1].first!.isLowercase
+        guard sentence || words.count > 4 else { return false }
+        let upper = typed.uppercased()
+        return !SmartType(elements, skipping: currentElement).speakers.contains { $0.hasPrefix(upper) }
+    }
+
+    /// A line that opened as the next speaker but is being filled with a sentence was meant as action.
+    private func detectProse() {
+        let range = content(at: selectedRange().location)
+        guard followsSpeech, let typed = typedCue, typed.uppercased() == string_.substring(with: range), isProse(typed) else { return }
+        typedCue = nil // so that undoing this sticks
+        breakUndoCoalescing()
+        put([Element(.action, typed)], over: range)
+        undoManager?.setActionName("Change to Action")
+    }
+
+    /// "SAM: " on a cue is as good as Return.
+    private func finishCue(_ range: NSRange) -> Bool {
+        let text = string_.substring(with: range)
+        let typed = typedCue.flatMap { $0.uppercased() == text ? $0 : nil } ?? text // an aside keeps its small letters
+        guard text.hasSuffix(":"), selectedRange() == NSRange(location: NSMaxRange(range), length: 0),
+              let said = Loose.speech([Run(typed + " ")], known: people) else { return false }
+        breakUndoCoalescing()
+        put(said, over: range)
+        updatePopup(opening: true)
+        return true
     }
 
     /// A known character's name alone in capitals on an action line was meant as a cue.
@@ -933,6 +991,7 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     static func afterReturn(_ kind: ElementKind) -> ElementKind {
         switch kind {
         case .character, .parenthetical: return .dialogue
+        case .dialogue: return .character // someone answers
         case .transition: return .sceneHeading
         case .section: return .sceneHeading
         case .lyrics: return .lyrics
@@ -955,15 +1014,23 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
     var tabResult: ElementKind {
         let kind = currentKind
         guard content(at: selectedRange().location).length == 0 else { return Self.afterTab(kind) }
-        return kind == .dialogue || kind == .parenthetical ? Self.afterTab(kind) : Self.cycled(kind, by: 1)
+        return kind == .dialogue || kind == .parenthetical ? Self.afterTab(kind) : cycled(kind, by: 1)
     }
 
-    private static func cycled(_ kind: ElementKind, by step: Int) -> ElementKind {
-        cycle[((cycle.firstIndex(of: kind) ?? 0) + step + cycle.count) % cycle.count]
+    private func cycled(_ kind: ElementKind, by step: Int) -> ElementKind {
+        let cycle = followsSpeech ? Self.cycleAfterSpeech : Self.cycle
+        return cycle[((cycle.firstIndex(of: kind) ?? 0) + step + cycle.count) % cycle.count]
     }
 
     /// Order in which Tab changes an empty line.
     private static let cycle: [ElementKind] = [.action, .character, .transition, .sceneHeading]
+    /// After a speech the line starts out as a character, so action is one Tab away.
+    private static let cycleAfterSpeech: [ElementKind] = [.character, .action, .transition, .sceneHeading]
+
+    /// Whether the last thing on the page before this line is something a character says.
+    private var followsSpeech: Bool {
+        elements[..<min(currentElement, elements.count)].last { $0.kind.isPrinted && !$0.text.isEmpty }?.kind.continuesSpeech ?? false
+    }
 
     override func insertNewline(_ sender: Any?) {
         if popup.isVisible, popup.selection >= 0 { pick(popup.selection, thenReturn: true); return }
@@ -974,6 +1041,11 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         var kind = meta(at: caret).kind
         let text = string_.substring(with: range)
         if kind == .action, caret == NSMaxRange(range), detectCue(text, at: range.location) { kind = .character }
+        if kind == .character, caret == NSMaxRange(range), followsSpeech, let typed = typedCue, typed.uppercased() == text, typed != text,
+           let end = text.last, ".!?".contains(end), text.count > 4 {
+            put([Element(.action, typed)], over: range) // "Silence."
+            kind = .action
+        }
 
         if text.isEmpty || (kind == .parenthetical && text == "()") {
             // Return on an empty line steps out to the next likely element instead of adding a gap.
@@ -1045,7 +1117,7 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         if kind == .dialogue || kind == .parenthetical {
             setKind(kind == .dialogue ? .parenthetical : .dialogue, at: caret)
         } else {
-            setKind(Self.cycled(kind, by: forward ? 1 : -1), at: caret)
+            setKind(cycled(kind, by: forward ? 1 : -1), at: caret)
         }
         updatePopup(opening: true)
     }
@@ -1296,6 +1368,14 @@ final class PageTextView: NSTextView, NSTextStorageDelegate, NSLayoutManagerDele
         let smart = SmartType(elements, skipping: index)
         var found = range.length == 0 ? smart.openers(for: kind) : smart.suggestions(for: kind, text: string_.substring(with: range))
         if kind == .parenthetical, !found.isEmpty { found[0].detail = "tab" }
+        if kind == .character, range.length == 0, followsSpeech {
+            // Someone else answers. Whoever just spoke is there to pick, but never taken by Return.
+            let last = elements[..<index].last { $0.kind == .character }.map { SmartType.name($0.text) }
+            let others = found.filter { $0.text != last }
+            found = Array((others + found.filter { $0.text == last }).prefix(6))
+            show(found.map { ($0.label, $0.detail) } + [(ElementKind.action.title, "tab")], found.map(Choice.text) + [.kind(.action)], choosing: !others.isEmpty)
+            return
+        }
         show(found.map { ($0.label, $0.detail) }, found.map(Choice.text), choosing: !(found.first?.isHint ?? false))
     }
 

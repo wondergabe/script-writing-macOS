@@ -107,7 +107,7 @@ struct SharePanel: View {
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Button {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString("Write with me in Cold Open: \(session.invite.link)\nOr choose File > Join a Script and type \(session.invite.display)", forType: .string)
+                        NSPasteboard.general.setString("Write with me in Storyline: \(session.invite.link)\nOr choose File > Join a Script and type \(session.invite.display)", forType: .string)
                         copied = true
                     } label: {
                         Label(copied ? "Invite Copied" : "Copy Invite", systemImage: copied ? "checkmark" : "doc.on.doc").frame(maxWidth: .infinity)

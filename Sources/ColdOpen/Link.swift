@@ -176,7 +176,7 @@ final class Listener {
                 switch state {
                 case .ready: if let port = l?.port { self?.onPort?(port) }
                 case .failed(let error), .waiting(let error):
-                    self?.onProblem?("The network isn’t letting Cold Open share right now. (\(error.localizedDescription))")
+                    self?.onProblem?("The network isn’t letting Storyline share right now. (\(error.localizedDescription))")
                 default: break
                 }
             }

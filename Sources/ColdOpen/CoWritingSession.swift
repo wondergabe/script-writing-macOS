@@ -282,7 +282,7 @@ final class CoWritingSession: ObservableObject {
             }
             self.strangers[key] = nil
             guard version == Message.version else {
-                Self.send(.refused("You and your co-writer have different versions of Cold Open. Update both and try again."), on: link)
+                Self.send(.refused("You and your co-writer have different versions of Storyline. Update both and try again."), on: link)
                 link.close()
                 return
             }
